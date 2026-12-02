@@ -14,6 +14,17 @@ local WEIGHT_COL_W = WEIGHT_LABEL_W + 70 + 40  -- label + box + gap between the 
 local SUBTAB_H = 26
 local MAX_LEVEL_BEHIND, MAX_LEVEL_AHEAD = 20, 10
 
+local GEAR_KIND_ITEMS = {
+    { value = "both", text = "PvE and PvP" },
+    { value = "pve", text = "PvE only" },
+    { value = "pvp", text = "PvP only" },
+}
+local CRAFT_ITEMS = {
+    { value = "all", text = "Any profession" },
+    { value = "mine", text = "My professions only" },
+    { value = "none", text = "No crafted gear" },
+}
+
 local QUALITY_ITEMS = {
     { value = 1, text = "Common (white)" },
     { value = 2, text = "Uncommon (green)" },
@@ -46,6 +57,7 @@ function ns:SetSkin(field, value)
     if field == "border" and cfg.border ~= value then cfg.borderSize = nil end
     cfg[field] = value
     self.Skin:ApplyTheme()
+    if field == "tabFont" then self.Skin:RefreshTabFonts() end
 end
 
 -- A hand-picked color over the theme ({r, g, b}), or nil to use the theme's again.
@@ -408,6 +420,11 @@ function ns:CreateSettingsPanel(parent)
         controls[#controls + 1] = c
         panel.resetColors = reset
     end
+    panel.tabFont = dropdown("Tab font", Skin.TAB_FONTS,
+        function() return Skin:TabFont().value end,
+        function(v) ns:SetSkin("tabFont", v) end,
+        "The font of the tab names (Recommended, Gear Browser...). Inter Bold comes with GearGuide; "
+        .. "Friz Quadrata is the game's own title font.")
     panel.colorblind = check("Colorblind-friendly upgrade colors",
         function() return skin().colorblind end,
         function(on) ns:SetSkin("colorblind", on and true or false); ns:InvalidateBadges(); ns:RequestRefresh() end,
@@ -431,12 +448,27 @@ function ns:CreateSettingsPanel(parent)
         "On item icons in your bags, the bank, merchants, loot and quest rewards (in any quest window), "
         .. "and in item tooltips: how the item scores against what you wear, green when it's better, "
         .. "red when it's worse.")
+    panel.tipBis = check("Best in slot on item tooltips",
+        function() return GearGuideDB.tipBis ~= false end,
+        function(on) GearGuideDB.tipBis = on and true or false end,
+        "Item tooltips name every class and spec the item is best in slot for at level 60, in each "
+        .. "content tier: \"BiS: Fury Warrior (MC)\". Pre-raid is dungeons, quests, crafting, vendors and "
+        .. "world drops (WoW: Forever's new ones too); MC and BWL add that raid's loot. Worked out from "
+        .. "GearGuide's own stat weights and item sources, not from a community list.")
     panel.lootRolls = check("Loot roll help",
         function() return GearGuideDB.lootRollHelp ~= false end,
         function(on) GearGuideDB.lootRollHelp = on and true or false end,
-        "On group loot rolls, shows what the item is worth to you, and in chat who in your party it's an "
-        .. "upgrade for. Party members' gear is read with the game's Inspect when they're near you, so they "
+        "On group loot rolls, a panel on top of the roll window shows what the item is worth to you and to "
+        .. "each party member it's an upgrade for (also printed in chat). Party members' gear is read with the game's Inspect when they're near you, so they "
         .. "don't need GearGuide.")
+    do
+        local rollPreview = Skin:Button(pg.body, "Preview")
+        rollPreview:SetPoint("LEFT", panel.lootRolls, "RIGHT", 12, 0)
+        rollPreview:SetScript("OnClick", function() ns:PreviewLootRoll() end)
+        tooltip(rollPreview, "Preview", "Shows a sample loot roll with GearGuide's window on it: sample party "
+            .. "members pick over a few seconds, and the Need, Greed and Pass buttons pick for you. Nothing is "
+            .. "rolled. Drag it to see other spots; it closes after 30 seconds. Also /gg rollpreview.")
+    end
     panel.levelUpGear = check("Upgrades on level up",
         function() return GearGuideDB.levelUpGear ~= false end,
         function(on) GearGuideDB.levelUpGear = on and true or false end,
@@ -486,6 +518,18 @@ function ns:CreateSettingsPanel(parent)
         function() return tonumber(GearGuideDB.minQuality) or 2 end,
         function(v) ns:SetMinQuality(v) end,
         "Items below this quality are never recommended. The gear browser has its own quality filter.")
+    panel.gearKind = dropdown("PvE or PvP gear", GEAR_KIND_ITEMS,
+        function() return GearGuideDB.gearKind or "both" end,
+        function(v) GearGuideDB.gearKind = v; ns:RequestRefresh() end,
+        "PvP gear is honor rank gear, battleground reputation gear (Arathi Basin, Alterac Valley, Warsong "
+        .. "Gulch) and gear that only comes from battlegrounds. Everything else is PvE. The gear browser has "
+        .. "its own PvE/PvP filter.")
+    panel.craftFilter = dropdown("Crafted gear", CRAFT_ITEMS,
+        function() return GearGuideDB.craftFilter or "all" end,
+        function(v) GearGuideDB.craftFilter = v; ns:RequestRefresh() end,
+        "My professions only: gear you could only craft is recommended just for the professions this "
+        .. "character has (learning or dropping one updates the list). No crafted gear: none at all. Gear "
+        .. "that also drops, is sold or is a quest reward is always recommended.")
     do  -- Ignored items: how many, and a button to recommend them again
         local row = label("Ignored items", "Items you ignored (Ignore button in the item details) are never "
             .. "recommended. They still show in the gear browser, marked \"(ignored)\".")

@@ -2,7 +2,8 @@ local _, ns = ...
 
 -- Creature tooltips: the gear this creature drops, with drop chances and the score gain over what's
 -- equipped. Which gear (Settings > General > Creature tooltips, GearGuideDB.tipDrops):
---   show       "upgrades" (recommended and favorite items), "usable" (gear your class can wear), "all"
+--   show       "upgrades" (recommended and favorite items), "favorites" (favorites only),
+--              "usable" (gear your class can wear), "all"
 --   minQuality lowest quality listed (favorites always show)
 --   bracket    item level range: "range" (the recommendations' levels), "any", or "1-10" ... "51-60"
 --   world      include BoE world drops (WorldDrops.lua: any creature of the right level can drop them)
@@ -13,6 +14,7 @@ local WORLD_CHANCE = 1  -- % : a world-drop item listed at a creature with less 
 
 ns.TIP_DROP_SHOW = {
     { value = "upgrades", text = "Upgrades and favorites" },
+    { value = "favorites", text = "Favorites only" },
     { value = "usable", text = "Gear your class can use" },
     { value = "all", text = "All gear" },
 }
@@ -190,7 +192,10 @@ function ns:FilterCreatureDrops(drops, vendor)
         local fav = self:IsFavorite(d.id)
         local keep = item ~= nil and (cfg.world ~= false or not d.world)
         local extra = item and ns.ExtraKind(item)
-        if extra then
+        if show == "favorites" then  -- only what the player starred, mounts and toys included
+            keep = keep and fav
+            if extra then d.extra = ns.ExtraLabel(item) end
+        elseif extra then
             keep, fav = self:ExtraShown(d.id, item), false
             d.extra = ns.ExtraLabel(item)
         elseif keep and not fav then  -- favorites skip the filters: the player picked them on purpose
@@ -232,13 +237,17 @@ local function tipCreature(tip, data)
         local line = _G[tip:GetName() .. "TextLeft1"]
         name = line and Plain(line:GetText())
     end
+    local guid = Plain(type(data) == "table" and data.guid or nil) or (unit and UnitGUID and Plain(UnitGUID(unit)))
+    if type(guid) ~= "string" then guid = nil end
     local player = unit and Plain(UnitIsPlayer(unit))
-    if player == nil then
-        local guid = Plain(type(data) == "table" and data.guid or nil) or (unit and Plain(UnitGUID(unit)))
-        if type(guid) == "string" then player = guid:find("^Player") ~= nil end
+    if player == nil and guid then player = guid:find("^Player") ~= nil end
+    -- Name hidden, GUID readable: the creature ID in it names the creature.
+    if not name and guid and not player and ns.NpcIdOfGUID then
+        name = ns.CreatureNameById(ns.NpcIdOfGUID(guid))
     end
     if ns.tipTrace then
-        ns.Print(string.format("unit tip: name %s, unit %s, player %s", tostring(name), tostring(unit), tostring(player)))
+        ns.Print(string.format("unit tip: name %s, unit %s, player %s, GUID %s", tostring(name), tostring(unit),
+            tostring(player), guid or "hidden"))
     end
     if type(name) ~= "string" or name == "" or player == true then return nil end
     return name  -- player == nil (hidden): a player named like a creature is very unlikely
@@ -270,7 +279,8 @@ function addList(tip, drops, fixedTitle)
     end
     if mixed then worldChance = nil end
     tip:AddLine(" ")
-    local title = fixedTitle or (show == "upgrades" and "GearGuide - upgrades and favorites" or "GearGuide - gear drops")
+    local title = fixedTitle or (show == "upgrades" and "GearGuide - upgrades and favorites"
+        or show == "favorites" and "GearGuide - favorites" or "GearGuide - gear drops")
     local class = ns:GetPlayerClass()
     local worldHeader = false
     for i = 1, shown do

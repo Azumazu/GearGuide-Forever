@@ -223,6 +223,38 @@ local function addReputationLine(tip, link)
 end
 ns.AddReputationTooltipLine = addReputationLine  -- (tests)
 
+-- A set piece that completes a set bonus for you: "completes Earthfury Raiment 5/8 (+4.2)". The
+-- bonus is already in the gain above; this says where that part comes from. Also reads the set's
+-- bonuses from the tooltip while they aren't fully known (Sets.lua).
+function ns:SetTooltipText(link)
+    local item = link and ns.Party and ns.Party.ItemFor(link)
+    if not (item and item.set and self.SetBonusesCompleted) then return nil end
+    if self.MaybeReadSet then self:MaybeReadSet(link) end
+    if IsEquippedItem and IsEquippedItem(ns.LinkToId(link)) then return nil end
+    local weights, ctx = self:GetScoringContext()
+    local done, pieces, rec = self:SetBonusesCompleted(item, ctx.wornSets)
+    if not done then return nil end
+    local value = self:SetBonusValue(item, ns.ScoringWeights(item, weights, ctx), ctx)
+    local text = string.format("completes %s %d/%d", rec.n or "set", pieces, rec.size or pieces)
+    if math.abs(value) >= 0.05 then
+        return text .. " (" .. ns.Badges.formatGain(value) .. ")"
+    end
+    return text .. " (its bonus isn't a stat GearGuide can score)"
+end
+
+local function addSetLine(tip, link)
+    link = ns.Plain(link)
+    if not link then
+        local ok, _, l = pcall(tip.GetItem, tip)
+        link = ok and ns.Plain(l) or nil
+    end
+    local text = link and ns:SetTooltipText(link)
+    if not text then return false end
+    tip:AddLine("GearGuide: " .. text, 0.4, 1, 0.6)
+    return true
+end
+ns.AddSetTooltipLine = addSetLine  -- (tests)
+
 -- Mounts and toys (Gear Browser "Additional drops" toggles on): where to get them, on the game's
 -- own item tooltips too (bags, links, vendors, loot).
 local EXTRA_LINES = 4
@@ -247,6 +279,22 @@ local function addExtraSourceLines(tip, link)
 end
 ns.AddExtraSourceLines = addExtraSourceLines  -- (tests)
 
+-- Best in slot by content tier ("BiS: Fury Warrior (MC)"), from GearGuide's own scoring (Bis.lua).
+-- Read from the cached tables; the first hover after login or new data starts the build.
+local function addBisLine(tip, link)
+    if not (GearGuideDB and GearGuideDB.tipBis ~= false and ns.BisTooltipText) then return false end
+    link = ns.Plain(link)
+    if not link then
+        local ok, _, l = pcall(tip.GetItem, tip)
+        link = ok and ns.Plain(l) or nil
+    end
+    local text = link and ns:BisTooltipText(ns.LinkToId(link))
+    if not text then return false end
+    tip:AddLine("GearGuide " .. text, 1, 0.82, 0, true)
+    return true
+end
+ns.AddBisTooltipLine = addBisLine  -- (tests)
+
 -- The item's link from the tooltip data. Dungeons can hide the link from addons (a secret value);
 -- the item ID usually stays readable, and "item:ID" then stands in (no random bonus).
 local function tipLink(tip, data)
@@ -265,19 +313,24 @@ if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and
     TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tip, data)
         local link = tipLink(tip, data)
         pcall(addGainLine, tip, link)
+        pcall(addSetLine, tip, link)
         pcall(addReputationLine, tip, link)
         pcall(addVariantLines, tip, link)
         pcall(addExtraSourceLines, tip, link)
+        pcall(addBisLine, tip, link)
     end)
 else
     for _, t in ipairs({ GameTooltip, ItemRefTooltip }) do
         if t and t.HookScript then
             t:HookScript("OnTooltipSetItem", function(tip)
                 local ok1, gainAdded = pcall(addGainLine, tip)
+                local ok6, setAdded = pcall(addSetLine, tip)
                 local ok3, repAdded = pcall(addReputationLine, tip)
                 local ok2, added = pcall(addVariantLines, tip)
                 local ok4, extraAdded = pcall(addExtraSourceLines, tip)
-                if (ok1 and gainAdded) or (ok2 and added) or (ok3 and repAdded) or (ok4 and extraAdded) then tip:Show() end
+                local ok5, bisAdded = pcall(addBisLine, tip)
+                if (ok1 and gainAdded) or (ok2 and added) or (ok3 and repAdded) or (ok4 and extraAdded)
+                    or (ok5 and bisAdded) or (ok6 and setAdded) then tip:Show() end
             end)
         end
     end

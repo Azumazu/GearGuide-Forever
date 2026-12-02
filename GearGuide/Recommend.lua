@@ -21,7 +21,8 @@ function ns:GetScoringContext(class, specKey)
     end
     return weights,
         { class = class, spec = spec and spec.key, role = spec and spec.role or "MELEE", level = UnitLevel("player"),
-          custom = custom or nil }  -- custom: the player's own stat weights (Settings) are in use
+          custom = custom or nil,  -- custom: the player's own stat weights (Settings) are in use
+          wornSets = class == self:GetPlayerClass() and self.WornSets and self:WornSets() or nil }  -- set bonuses
 end
 
 -- Best `n` picks across all slots, biggest upgrade first (used by the mini UI).
@@ -287,7 +288,10 @@ function buildRecommendations(self)
         local groups = (item.q or 1) >= minQ and eff >= minL and eff <= maxL and self:GroupsForItem(item, setup)
         if groups and not self:IsIgnored(id) and not self:RaidGearTooEarly(item, level)
             and self:ShowsItem(id) and self:IsUsable(item, ctx.class, level)
-            and ns.WeaponTypeAllowed(item, ctx.class, ctx.spec, level) then
+            and ns.WeaponTypeAllowed(item, ctx.class, ctx.spec, level)
+            -- Settings > Recommendations: PvE/PvP gear, crafted gear by profession (GearFilters.lua)
+            and (not self.PassesGearKind or self:PassesGearKind(id, item, GearGuideDB.gearKind))
+            and (not self.PassesCraftFilter or self:PassesCraftFilter(id, GearGuideDB.craftFilter)) then
             local score = self:Score(item, weights, ctx)
             local statsOk, armorOk = self:IsSuitable(item, weights, ctx, score)
             -- Nothing to recommend about an item the spec gets no value from (stat-less relics,

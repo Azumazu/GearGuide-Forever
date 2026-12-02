@@ -229,6 +229,9 @@ end
 -- already (IsSettledSource).
 function ns:QueueShare(id, src, settled)
     if not self:IsSharingEnabled() or not id or not src or src.shared or settled then return end
+    -- Gray items aren't in releases, so nobody else knows them: receivers drop them as unknown.
+    local item = self:GetItem(id)
+    if item and item.q == 0 then return end
     local entry = encode(id, src)
     enqueue(entry)
     addTo(chanbox, entry)
@@ -242,7 +245,12 @@ local function shareRecent(kind)
     if sharedRecentDone[kind] or not ns:IsSharingEnabled() then return end
     sharedRecentDone[kind] = true
     enqueue(versionEntry())
-    for _, entry in ipairs(GearGuideLearned.recentShared) do enqueue(entry) end
+    for _, entry in ipairs(GearGuideLearned.recentShared) do
+        -- older versions saved gray items here too: receivers throw them away
+        local id = tonumber(entry:match("^(%d+)%^"))
+        local item = id and ns:GetItem(id)
+        if not (item and item.q == 0) then enqueue(entry) end
+    end
 end
 
 ---------------------------------------------------------------------------
@@ -255,8 +263,11 @@ local function isSelf(sender)
     return short == me
 end
 
-local function receive(message, sender, viaChannel)
+local function receive(message, sender, kind)
+    local viaChannel = kind == "CHANNEL"
     if not ns:IsSharingEnabled() or isSelf(sender) or #message > 255 then return end
+    -- ns.DevShared only exists in dev copies (dev.py adds Dev.lua to the game folder, never to releases).
+    if ns.DevShared then ns:DevShared(sender) end
     if viaChannel then  -- a copy sending faster than CHANNEL_INTERVAL allows is flooding: skip
         local now = GetTime()
         if lastHeard[sender] and now - lastHeard[sender] < CHANNEL_MIN_GAP then return end
@@ -379,7 +390,7 @@ function ns:StartComm()
             -- Secret (client-protected) values can't be used as keys or parsed: skip those messages.
             prefix, message, sender = ns.Plain(prefix), ns.Plain(message), ns.Plain(sender)
             if prefix == PREFIX and type(message) == "string" and type(sender) == "string" then
-                receive(message, sender, ns.Plain(kind) == "CHANNEL")
+                receive(message, sender, ns.Plain(kind))
             end
         elseif event == "GROUP_ROSTER_UPDATE" then
             if IsInGroup and IsInGroup() then shareRecent("GROUP") else sharedRecentDone.GROUP = false end

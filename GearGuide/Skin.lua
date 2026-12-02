@@ -834,22 +834,51 @@ end
 
 -- Flat text tab: soft white label, full white on hover, copper text + 2px copper underline when
 -- active. t:SetActive(on), t:IsActive(); width follows the label (+ 15px padding per side).
+-- Tab labels: a real bold font. Inter Bold ships with GearGuide (Media/Fonts, SIL Open Font
+-- License); Friz Quadrata is the game's own title font. Settings > Appearance (skin.tabFont).
+Skin.TAB_FONTS = {
+    { value = "inter", text = "Inter Bold (default)", file = "Interface\\AddOns\\GearGuide\\Media\\Fonts\\Inter-Bold.ttf", size = 12 },
+    { value = "friz", text = "Friz Quadrata (the game's title font)", file = "Fonts\\FRIZQT__.TTF", size = 13 },
+}
+function Skin:TabFont()
+    local want = GearGuideDB and GearGuideDB.skin and GearGuideDB.skin.tabFont
+    for _, f in ipairs(self.TAB_FONTS) do if f.value == want then return f end end
+    return self.TAB_FONTS[1]
+end
+
+-- Text in Inter Bold (shipped with the addon): easier to read than Arial Narrow in small, dense
+-- lists such as the build simulator's stats. Falls back to the normal font if the file is missing.
+Skin.STRONG_FONT = "Interface\\AddOns\\GearGuide\\Media\\Fonts\\Inter-Bold.ttf"
+function Skin:StrongText(parent, size, colorKey)
+    local fs = self:Text(parent, size, colorKey)
+    local ok = fs:SetFont(Skin.STRONG_FONT, Skin.FontSize(size), "")
+    if ok == false or not fs:GetFont() then applyFont(fs, size) end
+    return fs
+end
+
+local tabsMade = setmetatable({}, { __mode = "k" })
+local function applyTabFont(t)
+    local f = Skin:TabFont()
+    local ok = t.text:SetFont(f.file, Skin.FontSize(f.size), "")
+    if ok == false or not t.text:GetFont() then applyFont(t.text, Skin.SIZE.header + 1) end  -- file missing
+    t.text:SetShadowColor(0, 0, 0, 0.85)
+    t.text:SetShadowOffset(1, -1)
+    t:SetText(t:GetText())  -- the width follows the font
+end
+function Skin:RefreshTabFonts()
+    for t in pairs(tabsMade) do applyTabFont(t) end
+end
+
 function Skin:Tab(parent, text, height)
     local t = CreateFrame("Button", nil, parent)
     t:SetHeight(height or 30)
     t:RegisterForClicks("LeftButtonUp")
     local fs = self:Text(t, Skin.SIZE.header + 1, "text")
-    fs:SetPoint("CENTER", 0, 1)
+    -- A whole-pixel offset from the left, not CENTER: centering puts the text on a half pixel
+    -- whenever the tab's width is odd, which blurs it.
+    fs:SetPoint("LEFT", t, "LEFT", 15, 1)
     fs:SetWordWrap(false)
     t.text = fs
-    -- Bold: the client's fonts have no bold face, so the label is drawn a second time 1px to
-    -- the right (no shadow), which thickens every stroke.
-    local bold = t:CreateFontString(nil, "OVERLAY")
-    bold:SetFont(fs:GetFont())
-    bold:SetShadowOffset(0, 0)
-    bold:SetPoint("LEFT", fs, "LEFT", 1, 0)
-    bold:SetWordWrap(false)
-    t.bold = bold
     local bar = t:CreateTexture(nil, "ARTWORK")
     bar:SetPoint("BOTTOMLEFT", 4, 0)
     bar:SetPoint("BOTTOMRIGHT", -4, 0)
@@ -860,13 +889,11 @@ function Skin:Tab(parent, text, height)
     t.active, t.hovered = false, false
     local function look(self)
         setTextColor(fs, self.active and "accent" or "text", (self.active or self.hovered) and 1 or 0.8)
-        bold:SetTextColor(fs:GetTextColor())
         bar:SetShown(self.active)
     end
     function t:SetText(s)
         fs:SetText(s or "")
-        bold:SetText(s or "")
-        self:SetWidth(math.ceil(fs:GetStringWidth() or 0) + 31)  -- 15px padding per side + bold
+        self:SetWidth(math.ceil(fs:GetStringWidth() or 0) + 30)  -- 15px padding per side
     end
     function t:GetText() return fs:GetText() end
     function t:SetActive(on) self.active = on and true or false; look(self) end
@@ -874,6 +901,8 @@ function Skin:Tab(parent, text, height)
     t:SetScript("OnEnter", function(self) self.hovered = true; look(self) end)
     t:SetScript("OnLeave", function(self) self.hovered = false; look(self) end)
     t:SetText(text)
+    tabsMade[t] = true
+    applyTabFont(t)
     look(t)
     return t
 end

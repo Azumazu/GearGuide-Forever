@@ -118,3 +118,6 @@ GearGuide doesn't use Questie's code and doesn't need Questie installed.
 Default vendor gold prices are imported at build time from the
 [cmangos classic-db](https://github.com/cmangos/classic-db) world database (GPL-3.0). Prices seen
 at a vendor in game replace them, since WoW: Forever may have changed a price.
+
+The tab labels use [Inter](https://github.com/rsms/inter) Bold (Copyright 2020 The Inter Project
+Authors), bundled under the SIL Open Font License 1.1 (`GearGuide/Media/Fonts/OFL.txt`).

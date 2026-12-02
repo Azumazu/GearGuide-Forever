@@ -850,7 +850,7 @@ N["Dalaran Miner"]={15,16,60115,2,z={130}}
 N["Dalaran Protector"]={14,15,60113,2,z={130}}
 N["Dalaran Shield Guard"]={31,32,60147,2,60223,0.1,z={36}}
 N["Dalaran Summoner"]={34,35,60153,2,60229,0.1,z={36}}
-N["Dalaran Theurgist"]={32,33,60149,2,60225,0.1,z={36}}
+N["Dalaran Theurgist"]={32,33,60149,2,60225,0.1,z={36,267}}
 N["Dalaran Warder"]={16,17,60117,2,z={130}}
 N["Dalaran Watcher"]={18,19,60121,2,z={130}}
 N["Dalaran Wizard"]={19,20,60123,2,60200,0.1,z={130}}
@@ -954,7 +954,7 @@ N["Deathlash Scorpid"]={54,55,60193,2,60269,0.1,60329,0.01,z={46}}
 N["Deathmaw"]={53,53,60190,100,60266,0.1,60326,0.01,z={46}}
 N["Deathspeaker Selendre"]={56,56,60196,100,60272,0.1,60332,0.01,z={139}}
 N["Deathstalker Adamant"]={18,18,60120,2,z={209}}
-N["Deathstalker Agent"]={61,61,60296,1}
+N["Deathstalker Agent"]={61,61,60296,1,z={11}}
 N["Deathstrike Tarantula"]={40,41,60165,2,60241,0.1,60301,0.01,z={8}}
 N["Decaying Horror"]={56,57,60197,2,60273,0.1,60333,0.01,z={28}}
 N["Deeb"]={12,12,60108,100,z={85}}

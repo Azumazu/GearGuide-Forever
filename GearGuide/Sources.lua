@@ -136,6 +136,13 @@ local nameByNpc, levelByNpc = {}, {}
 local function npcOf(guid)
     return type(guid) == "string" and guid:match("^%a+%-%d+%-%d+%-%d+%-%d+%-(%d+)") or nil
 end
+ns.NpcIdOfGUID = npcOf
+
+-- A creature's name from its ID (GearGuide_Data.npcs, built from Questie's creature list).
+function ns.CreatureNameById(npc)
+    local names = GearGuide_Data and GearGuide_Data.npcs
+    return names and names[tonumber(npc)] or nil
+end
 local Plain = ns.Plain  -- secret values (GUIDs/names the client protects) become nil
 
 local function rememberUnit(unit)
@@ -171,6 +178,8 @@ local function lootSource(slot)
             end
             local npc = npcOf(guid)
             if npc and nameByNpc[npc] then return nameByNpc[npc], levelByNpc[npc] end
+            local shipped = npc and ns.CreatureNameById(npc)  -- dungeons hide names, not GUIDs
+            if shipped then return shipped end
             return nil, nil, true
         end
         -- The client didn't say (or hid it: dungeons can hide unit data): don't guess a creature.

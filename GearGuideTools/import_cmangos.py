@@ -57,8 +57,44 @@ def _columns(create: str) -> list[str]:
     return re.findall(r"^\s*`(\w+)`", create, re.M)
 
 
+TABLE_CACHE = Path(__file__).resolve().parent / ".cache" / "tables"  # git-ignored (.cache/)
+
+
 def read_tables(path: Path, wanted: set[str]) -> dict[str, list[dict]]:
-    """Rows of the wanted tables as dicts keyed by column name, from a mysqldump (.sql or .sql.gz)."""
+    """Rows of the wanted tables as dicts keyed by column name, from a mysqldump (.sql or .sql.gz).
+
+    Each parsed table is kept on disk (TABLE_CACHE, one pickle per table, keyed by the dump's path,
+    size and modification time): a build asks for tables about eight times, and parsing the 13 MB
+    dump took ~30 s each time. A new dump gets new keys; old pickles are removed."""
+    import hashlib
+    import pickle
+    st = path.stat()
+    key = hashlib.sha1(f"{path.resolve()}|{st.st_size}|{int(st.st_mtime)}".encode()).hexdigest()[:12]
+    out: dict[str, list[dict]] = {}
+    missing = set()
+    for table in wanted:
+        f = TABLE_CACHE / f"{table}.{key}.pkl"
+        if f.exists():
+            try:
+                out[table] = pickle.loads(f.read_bytes())
+                continue
+            except Exception:
+                pass  # damaged: parse again
+        missing.add(table)
+    if missing:
+        parsed = _read_tables_raw(path, missing)
+        TABLE_CACHE.mkdir(parents=True, exist_ok=True)
+        for table, rows in parsed.items():
+            for old in TABLE_CACHE.glob(f"{table}.*.pkl"):
+                if not old.name.endswith(f".{key}.pkl"):
+                    old.unlink(missing_ok=True)  # from an older dump
+            (TABLE_CACHE / f"{table}.{key}.pkl").write_bytes(pickle.dumps(rows, protocol=pickle.HIGHEST_PROTOCOL))
+            out[table] = rows
+    return out
+
+
+def _read_tables_raw(path: Path, wanted: set[str]) -> dict[str, list[dict]]:
+    """Parses the wanted tables from the dump itself (see read_tables)."""
     opener = gzip.open if path.suffix == ".gz" else open
     cols: dict[str, list[str]] = {}
     out: dict[str, list[dict]] = {t: [] for t in wanted}
@@ -124,6 +160,23 @@ def merge_reputation(items: dict[int, dict], reps: dict[int, list[int]]) -> int:
         else:
             rec.pop("rp", None)
     return n
+
+
+def item_sets(path: Path) -> dict[int, int]:
+    """{item id: item set id} (item_template.itemset): which tier or dungeon set an item belongs to.
+    The bonuses themselves live in the client's ItemSet table, which isn't in the dump; the addon
+    reads them from item tooltips in game."""
+    t = read_tables(path, {"item_template"})
+    return {r["entry"]: r["itemset"] for r in t["item_template"] if isinstance(r.get("itemset"), int) and r["itemset"] > 0}
+
+
+def merge_sets(items: dict[int, dict], sets: dict[int, int]) -> int:
+    """Sets item["set"] where the item has none yet (the game client's own value wins); returns
+    how many items are in a set."""
+    for iid, rec in items.items():
+        if not rec.get("set") and iid in sets:
+            rec["set"] = sets[iid]
+    return sum(1 for r in items.values() if r.get("set"))
 
 
 def buy_prices(path: Path) -> dict[int, int]:

@@ -93,6 +93,22 @@ def read_randoms(path: Path) -> dict[int, list]:
     return out
 
 
+def read_sets(path: Path) -> dict[int, dict]:
+    """The set bonuses (T[set]={n=..., b={...}}) of a Data.lua written by write_lua."""
+    if not path.exists():
+        return {}
+    out = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        m = re.match(r"^T\[(\d+)\]=(.*)$", line)
+        if m:
+            rec = LuaTableParser(m.group(2)).value()
+            b = rec.get("b")
+            if isinstance(b, dict):
+                rec["b"] = [b[k] for k in sorted(b)]
+            out[int(m.group(1))] = rec
+    return out
+
+
 def norm(v):
     """Comparable form: lists/dicts -> sorted tuples, floats rounded."""
     if isinstance(v, dict):
@@ -138,6 +154,7 @@ def names(ids, items, limit=SHOW_NAMES) -> str:
 
 
 def main() -> int:
+    package.check_no_dev_files()  # before anything is written: a refused release must not bump the version
     p = argparse.ArgumentParser(description="Build, diff, version and package a GearGuide release.")
     src = p.add_mutually_exclusive_group(required=True)
     src.add_argument("--wow", type=Path, help='game folder, e.g. "E:/World of Warcraft/_forever_"')
@@ -169,10 +186,12 @@ def main() -> int:
         print(f"cmangos drop chances: {sum(len(v) for v in chances['npc'].values())} creature drops")
     items, meta, scan = collect(saved, args.corrections, questie=questie, keep_poor=args.keep_poor, chances=chances)
     old, old_meta = read_shipped(DATA)
-    if meta.get("scanned", 0) == 0 and old:
-        # Local scan cleared (/gg scan reset): use the shipped items as the base so Questie-only and
-        # source-only releases still work. Item fields can only change through a new scan.
-        print("No local scan: using the items in the shipped Data.lua as the base.")
+    if old and (meta.get("scanned", 0) == 0 or scan.get("phase") != "done"):
+        # No complete local scan (cleared with /gg scan reset, or only the records the game confirmed
+        # for provisional items, which also land in GearGuideHarvest): the shipped items are the base,
+        # so Questie-only and source-only releases still work, and confirmed records replace their
+        # provisional ones below. Item fields otherwise only change through a full new scan.
+        print("No complete local scan: using the items in the shipped Data.lua as the base.")
         from update_db import apply_corrections, hide_by_source
         # The shipped items still pass through the build's exclusion rules, so a tightened filter
         # (e.g. new test-item name patterns) applies without a fresh scan.
@@ -233,6 +252,8 @@ def main() -> int:
         print(f"cmangos vendor prices: {priced} items")
         from import_cmangos import merge_reputation, reputation_data
         print(f"cmangos reputation requirements: {merge_reputation(items, reputation_data(args.cmangos))} items")
+        from import_cmangos import item_sets, merge_sets
+        print(f"cmangos item sets: {merge_sets(items, item_sets(args.cmangos))} items in a set")
         meta["credits"] = "; ".join(c for c in (meta.get("credits"), CM_CREDITS) if c)
     else:
         for iid, rec in items.items():
@@ -243,6 +264,8 @@ def main() -> int:
                 rec["bp"] = old_rec["bp"]
             if old_rec.get("hr"):
                 rec["hr"] = old_rec["hr"]
+            if old_rec.get("set") and not rec.get("set"):
+                rec["set"] = old_rec["set"]
         if any(r.get("bp") for r in items.values()):
             from import_cmangos import CREDITS as CM_CREDITS
             meta["credits"] = "; ".join(c for c in (meta.get("credits"), CM_CREDITS) if c)
@@ -318,7 +341,17 @@ def main() -> int:
     version = bump(current, args.bump)
 
     meta["version"] = version
-    write_lua(DATA, items, meta, header=HEADER, randoms=randoms)
+    npcs = None
+    if questie:
+        from import_questie import npc_names
+        npcs = npc_names(questie, items)
+        print(f"Creature names by ID (for dungeons that hide names): {len(npcs)}")
+    # Set bonuses read from tooltips in game (GearGuideLearned.sets), else kept from the shipped Data.lua.
+    from build_db import learned_sets
+    sets = {**read_sets(DATA), **learned_sets(saved)}
+    if sets:
+        print(f"Set bonuses learned in game: {len(sets)} sets")
+    write_lua(DATA, items, meta, header=HEADER, randoms=randoms, npcs=npcs, sets=sets)
     if args.cmangos:  # BoE world drops and their creatures (else the shipped WorldDrops.lua stays)
         import world_drops
         world = world_drops.build(args.cmangos, set(items), questie)

@@ -239,6 +239,11 @@ function ns:SimulateStats(simLinks, eqLinks, class, live)
     live = live or self:LiveStats()
     class = class or self:GetPlayerClass()
     local eq, sim = sumStats(eqLinks), sumStats(simLinks)
+    -- Set bonuses active in each (the live sheet already has the worn ones; the difference counts).
+    if self.SetBonusStatsFor then
+        for k, v in pairs(self:SetBonusStatsFor(eqLinks)) do eq[k] = (eq[k] or 0) + v end
+        for k, v in pairs(self:SetBonusStatsFor(simLinks)) do sim[k] = (sim[k] or 0) + v end
+    end
     local d = setmetatable({}, { __index = function(_, k) return (sim[k] or 0) - (eq[k] or 0) end })
     local r = AP_RULES[class] or AP_RULES.MAGE
     live.HIT = live.HIT or 0
@@ -537,6 +542,7 @@ local DOLL_W, DOLL_H = 330, 356
 local SLOT, PITCH = 32, 36
 local STATS_W, PICKER_MIN, GAP = 200, 200, 6
 local GOLD = { 1, 0.82, 0, 1 }
+local LABEL = { 0.78, 0.76, 0.73, 1 }  -- stat names: lighter than textDim so they read on the dark panel
 
 local SECTIONS = {
     { "General", { { "Health", "HEALTH" }, { "Mana", "MANA" }, { "Armor", "ARMOR" } } },
@@ -1209,7 +1215,7 @@ function ns:CreateSimulatorPanel(parent)
     local y = 0
     local ROW_H = 17
     for _, sec in ipairs(SECTIONS) do
-        local head = Skin:Text(body, Skin.SIZE.normal, "accent")
+        local head = Skin:StrongText(body, Skin.SIZE.normal, "accent")
         head:SetPoint("TOP", body, "TOP", 0, -(y + 4))
         head:SetJustifyH("CENTER")
         head:SetText(sec[1])
@@ -1238,10 +1244,10 @@ function ns:CreateSimulatorPanel(parent)
             local hl = row:CreateTexture(nil, "HIGHLIGHT")
             hl:SetAllPoints()
             hl:SetColorTexture(1, 1, 1, 0.05)
-            row.label = Skin:Text(row, Skin.SIZE.small, "textDim")
+            row.label = Skin:StrongText(row, Skin.SIZE.small, LABEL)
             row.label:SetPoint("LEFT", 6, 0)
             row.label:SetText(def[1] .. ":")
-            row.value = Skin:Text(row, Skin.SIZE.small, "text")
+            row.value = Skin:StrongText(row, Skin.SIZE.small, "text")
             row.value:SetPoint("RIGHT", -6, 0)
             row.value:SetJustifyH("RIGHT")
             row.key, row.name = def[2], def[1]
@@ -1552,7 +1558,7 @@ function ns:CreateSimulatorPanel(parent)
     local saveBtn = Skin:Button(buildBar, "Save", 48, Skin.CONTROL_H)
     saveBtn:SetPoint("RIGHT", delBtn, "LEFT", -4, 0)
 
-    local NEW_BUILD, EXPORT_BUILD, IMPORT_BUILD = "\001new", "\001export", "\001import"
+    local NEW_BUILD, EXPORT_BUILD, IMPORT_BUILD, LINK_BUILD = "\001new", "\001export", "\001import", "\001link"
     local buildSel = Skin:Dropdown(buildBar, 120, {
         getItems = function()
             local out = {}
@@ -1565,6 +1571,7 @@ function ns:CreateSimulatorPanel(parent)
                 out[#out + 1] = { value = n, text = n .. ((n == active and changed) and " *" or "") }
             end
             out[#out + 1] = { value = NEW_BUILD, text = Skin:Hex("accent") .. "New build...|r" }
+            out[#out + 1] = { value = LINK_BUILD, text = Skin:Hex("accent") .. "Link in chat|r" }
             out[#out + 1] = { value = EXPORT_BUILD, text = Skin:Hex("accent") .. "Share this set...|r" }
             out[#out + 1] = { value = IMPORT_BUILD, text = Skin:Hex("accent") .. "Import a build...|r" }
             return out
@@ -1572,6 +1579,9 @@ function ns:CreateSimulatorPanel(parent)
         getValue = function() return ns:SimActiveBuild() or "" end,
         onSelect = function(v)
             if v == NEW_BUILD then state.startNaming()
+            elseif v == LINK_BUILD then
+                local ok, msg = ns:LinkBuildInChat(ns:SimActiveBuild())
+                if not ok then ns.Print(msg) end
             elseif v == EXPORT_BUILD then state.openShare("export")
             elseif v == IMPORT_BUILD then state.openShare("import")
             elseif v ~= "" and ns:SimLoadBuild(v) then refreshAll() end
@@ -1579,7 +1589,8 @@ function ns:CreateSimulatorPanel(parent)
         prefix = "Build",
         maxVisible = 14,
         tooltip = { "Saved builds", "Pick a build to load it into the simulator, or \"New build...\" to save "
-            .. "this set under a name. A * means the set changed since it was saved." },
+            .. "this set under a name. A * means the set changed since it was saved. \"Link in chat\" puts a link "
+            .. "to this set in your chat box: other GearGuide users click it to get the set." },
     })
     buildSel:SetPoint("LEFT", buildBar, "LEFT", 0, 0)
     buildSel:SetPoint("RIGHT", saveBtn, "LEFT", -4, 0)
@@ -1680,7 +1691,8 @@ function ns:CreateSimulatorPanel(parent)
         if mode == "export" then
             local active = ns:SimActiveBuild()
             shareTitle:SetText("Share this set")
-            shareHint:SetText("Press Ctrl+C to copy, then paste it to a friend. They use Import a build... in their Build menu.")
+            shareHint:SetText("Press Ctrl+C, then paste it to a friend (they use Import a build...). "
+                .. "Easier: Link in chat, in the Build menu.")
             shareBox:SetText(ns:SimExportBuild(active or "My build"))
             shareGo:Hide()
             share:Show()

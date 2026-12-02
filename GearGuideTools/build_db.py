@@ -34,7 +34,7 @@ def real_source(s) -> bool:
     return isinstance(s, dict) and isinstance(s.get("n"), str) and s["n"].strip() not in JUNK_NAMES
 # Items in the client's table that players never get: NPC weapons, test, placeholder and retired items.
 EXCLUDE_NAME = re.compile(r"^Monster - |^zz|^OLD|(?i:\btest(?:ing)?\b|qatest)|DELETE ME|Deprecated|DEPRECATED|\[PH\]|\(OLD\)|\bOLD\b|UNUSED|Unused|\bQA\b|DEBUG")
-KEEP_FIELDS = ("n", "q", "il", "rl", "eq", "c", "sc", "st", "cls", "u", "r", "x")  # r = random enchantment, x = mount/toy/recipe
+KEEP_FIELDS = ("n", "q", "il", "rl", "eq", "c", "sc", "st", "cls", "u", "r", "x", "set")  # r = random enchantment, x = mount/toy/recipe, set = item set ID
 
 
 class LuaParseError(ValueError):
@@ -267,6 +267,38 @@ def learned_reps(saved: Path) -> dict[int, list[int]]:
         if isinstance(r, dict) and isinstance(r.get("f"), int) and r["f"] > 0 \
                 and isinstance(r.get("s"), int) and 1 <= r["s"] <= 8:
             out[int(iid)] = [r["f"], r["s"]]
+    return out
+
+
+def learned_sets(saved: Path) -> dict[int, dict]:
+    """Set bonuses read from item tooltips in game (GearGuideLearned.sets): {set id: {n, size, b}},
+    b = [{t (pieces) or hi (at most), tx (text), st (stats)}]. Bonuses without a piece count or
+    bound are left out (the addon can't place them)."""
+    data = LuaTableParser(saved.read_text(encoding="utf-8", errors="replace")).assignments()
+    learned = data.get("GearGuideLearned") or {}
+    out = {}
+    for sid, rec in as_dict(learned.get("sets")).items():
+        if not (isinstance(rec, dict) and isinstance(rec.get("n"), str)):
+            continue
+        bonuses = []
+        raw = as_dict(rec.get("b"))
+        for b in (raw[k] for k in sorted(raw, key=lambda k: int(k) if str(k).isdigit() else 0)):
+            if not (isinstance(b, dict) and isinstance(b.get("tx"), str)):
+                continue
+            e = {"tx": b["tx"]}
+            for k in ("t", "hi"):
+                if isinstance(b.get(k), int) and 1 <= b[k] <= 20:
+                    e[k] = b[k]
+            if "t" not in e and "hi" not in e:
+                continue
+            st = {k: v for k, v in as_dict(b.get("st")).items() if isinstance(k, str) and isinstance(v, (int, float))}
+            if st:
+                e["st"] = st
+            bonuses.append(e)
+        if bonuses:
+            out[int(sid)] = {"n": rec["n"], "size": rec.get("size") if isinstance(rec.get("size"), int) else None, "b": bonuses}
+            if out[int(sid)]["size"] is None:
+                del out[int(sid)]["size"]
     return out
 
 

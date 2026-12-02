@@ -1,13 +1,49 @@
 # Changelog
 
+## 0.19.0 (2026-12-02)
+
+### New
+
+- PvE or PvP gear: Settings > Recommendations > "PvE or PvP gear" recommends PvE gear only, PvP gear only, or both (default). The Gear Browser has the same filter next to Content. PvP gear is honor rank gear, battleground reputation gear (Arathi Basin, Alterac Valley, Warsong Gulch) and gear that only comes from battlegrounds.
+- Crafted gear by profession: Settings > Recommendations > "Crafted gear" recommends crafted gear from any profession (default), only from the professions your character has, or none. Gear that also drops, is sold or is a quest reward is always recommended. Learning or dropping a profession updates the list; professions are matched the same way in every client language.
+
+- Loot rolls: a small GearGuide window on top of the roll window, instead of a line of text. It lists you and everyone in your party (class-colored, with their spec) with what the item is worth to each ("+8.1", "no upgrade", or "not checked" while they're out of inspect range; upgrades first), and the game's own Need, Greed, Disenchant or Pass icon beside each name as they pick. Styled like the main window, with your theme, colors and border. It stays after you pick (when the game's roll window closes) until the roll is over, then turns into a gold "WINNER!" with the winner's name under it (class-colored, with their pick and roll) for a few seconds, or "YOU WON!" with the item when it's you. With several rolls up, the next roll window stays on top of it, so its buttons can always be clicked. Everyone's roll number shows in gold beside their name as they roll, and stays under WINNER! when the roll is over (the winner first, then by pick and roll). It shows on every roll; for things that aren't gear (cloth, recipes...) it just lists the party and their picks. Picks are read from the game's loot history (WoW: Forever doesn't print them in chat). Settings > Loot roll help > Preview (or /gg rollpreview) shows a sample roll to try it out: sample party members pick over a few seconds and the Need, Greed and Pass buttons pick for you; nothing is rolled.
+- Dungeon levels in the Gear Browser's Instance menu: each dungeon and raid now shows the game's own Group Finder range, the lowest level that can join to the highest recommended level (Scholomance 58-60, Scarlet Monastery's wings together 30-46...). Before, the range came from its loot, and recipes (no level) pulled it down to 1.
+
+### Also
+
+- Build links in chat: Build Simulator > Build menu > "Link in chat" puts "[GearGuide build: Fury MC]" in your chat box. Other GearGuide users see it as a link: clicking it fetches the set from your GearGuide (no copying and pasting), saves it as "Fury MC (your name)" and opens it in their simulator. You have to be online for it to work. Only sets you linked are sent, as they were when you linked them, for 7 days. Players without GearGuide just see the text.
+- Fixed: opening a quest could raise an error ("attempt to compare a secret string value") when the buff bar was showing. Upgrade badges on quest rewards now skip any window they can't read instead of erroring, and finding the reward buttons takes about a quarter of the time it did.
+- Source sharing no longer sends gray items: they aren't in GearGuide's database, so other players threw them away anyway, and they took up room meant for real finds.
+- 112 item sets now ship with their bonuses, learned in game, so set pieces count their bonus right after installing.
+- Highlander's gear (Arathi Basin): vendor prices seen in game.
+
+### Database
+
+Item database rebuilt from client build 70888: 14661 gear items.
+- Added 127: Ward of the Dead (217727), Filcher's Cowl (219343), Formula: Frozen Heart of the Mountain (249519), Recipe: Sage's Tea (249884), Recipe: Savory Stag Sliders (250173), Recipe: Potion of Beast Slaying (250999), Pattern: Tooled Leather Epaulets (252887), Pattern: Tooled Leather Pants (252889), Pattern: Dawn Armor (252892), Pattern: Warbear Helm (252894), Pattern: Charged Scorpid Boots (252936), Pattern: Pristine Scorpid Leggings (252940), Pattern: Ghostweave Mantle (254128), Pattern: Ghostweave Boots (254130), Pattern: Ghostweave Hood (254136), and 112 more
+- Item sources updated from QuestieDB 1.1.6 (2023-11-14, 4377c98) (2011 items changed)
+- 1731 new item sources
+- Vendor prices for 11 items (cmangos classic-db; prices seen in game take priority)
+
 ## 0.18.0 (2026-11-22)
 
+- Set bonuses count in scores. A set piece is worth the bonus it completes with the pieces you wear (a fifth Earthfury piece scores its (5) bonus), and swapping a set piece out counts the bonus you lose. Item tooltips say "completes <set> 5/8" with the bonus's worth. Recommendations, upgrade numbers, the party view and the build simulator's stats all include it. Bonuses that aren't stats (procs, totem range) can't be scored and are named as such.
+- GearGuide learns each set's bonuses from item tooltips in game, since no database it may use lists them. 951 items now carry their set from the cmangos data.
+- Fixed: the database scan counted a set's bonuses as the item's own stats (for example Blackened Defias Belt's attack power). Set items are read again in the background to correct them.
+- Best in slot by content tier: item tooltips name every class and spec the item is best in slot for at level 60, per tier ("GearGuide BiS: Fury Warrior (MC), Holy Paladin (Pre-raid, MC)"). Worked out from GearGuide's own stat weights and item sources, not copied from a community list, so WoW: Forever's new dungeons and gear count too. Tiers: Pre-raid (dungeons, quests, crafting, vendors, world drops), Molten Core and Blackwing Lair; each raid tier adds that raid's loot to what came before, so a pre-raid item MC doesn't beat stays BiS there. Quest, vendor and crafted gear above dungeon item level counts as needing a raid. Worked out in the background, one spec per frame, and only again when new items or sources arrive. Settings > General > In the game > "Best in slot on item tooltips" turns the line off.
+- Gear Browser: a "Content" filter lists level 60 pre-raid gear, or Molten Core's or Blackwing Lair's loot.
+- Build simulator stats use Inter Bold with brighter labels, so they're easier to read.
+- Creature tooltips and loot inside dungeons: when the game hides a creature's name from addons, GearGuide now names it from the creature's ID (a list of 3,634 creatures from Questie's database ships with GearGuide), so its drops show on its tooltip and loot is credited to it instead of to the dungeon.
+- Creature and vendor tooltips: Settings > General > Creature tooltips > Which drops has a new "Favorites only" choice, so hovering a boss shows just the favorites it drops (with drop chances and upgrade numbers).
+- Tabs use a real bold font, Inter Bold, which comes with GearGuide, instead of text drawn twice (which looked blurry on some tabs). Settings > General > Appearance > Tab font switches to Friz Quadrata, the game's own title font.
 - Realm-wide source sharing: GearGuide users on the same realm now share the item sources they find (which creature, quest or vendor gives an item) even without being in the same guild or group, through a hidden chat channel. Nothing shows in chat. Only the item, the source's name and the zone are sent, never your inventory, gear, level, gold or name. GearGuide tells you once in chat; the Sharing button (or /gg sharing off) turns it off and leaves the channel.
 - Releases only add a shared source after three players reported it (was two).
 - Gear Browser > "Additional drops": list mounts (81), toys and recipes (1,612) too, each with its own toggle (all off by default), with where they drop, are sold or rewarded. With a toggle on, their sources also show on the game's item tooltips and on creature tooltips. From Questie's and cmangos' databases; mounts, toys and recipes you loot or see at a vendor are learned in game too. Toys are only listed once the game confirms them as toys.
 - Vendor tooltips: hovering a vendor lists the gear it sells that your class can use (upgrades first), plus its mounts, toys and recipes when those are turned on.
 - Crafted items: the source names where the recipe comes from ("recipe: Vendor: ... ") and clicking it shows that place on the map.
 - 1,094 more items: gear Questie knows a source for that GearGuide's item scan had missed (including Quel'Serrar and the Blackblade of Shahram). They show once the game confirms each one (in the background after login).
+- 186 of those items are already confirmed by the game and ship with their real stats.
 - Tooltips inside dungeons: creature, vendor and item tooltips now work when the dungeon hides unit or item details from addons (the tooltip's own text and the item ID stand in).
 - WoW: Forever's reputation vendors: opening a quartermaster now records which reputation each item needs ("Requires Nightclaw Druids - Revered", read from the item) and where the quartermaster stands, so the item shows its reputation requirement and the vendor gets a map pin. Both are shared through releases.
 - Dungeon loot is recorded again: inside dungeons the game often hides which creature dropped an item, and GearGuide then skipped it. Now a creature's name seen once (targeted, moused over or on a nameplate) names the loot of every creature of that kind, and loot whose creature can't be named is credited to the dungeon itself ("Drop: Krol'dok Stronghold (creature unknown)"), so it is listed with the dungeon in the Gear Browser and shared.

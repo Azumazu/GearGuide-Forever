@@ -78,6 +78,8 @@ local state = {
     flashId = nil, flashUntil = 0,
     filter = {
         text = "", class = nil, spec = nil, slot = 0, minL = nil, maxL = nil, instance = 0, zone = 0,
+        tier = 0,  -- content tier: 0 = any, "PRE" / "MC" / "BWL" (Bis.lua)
+        kind = "both",  -- "both" / "pve" / "pvp" (GearFilters.lua)
         quality = 3, sort = 1, usable = true, hideDone = false, favOnly = false,  -- 3 = Uncommon+
     },
 }
@@ -648,15 +650,21 @@ local function buildBrowserRows()
     local zoneInfo = f.zone ~= 0 and ns:ZoneIndex().byKey[f.zone] or nil
     if zoneInfo then inInstance, zone = zoneInfo.items, zoneInfo.name end
     if inInstance then minL, maxL = nil, nil end
+    -- Content tier: level 60 gear, so the tier sets the levels (pre-raid: level 50+; raids: all their loot).
+    local tierKey = f.tier ~= 0 and f.tier or nil
+    local tierMin = tierKey == "PRE" and ns.BIS_MIN_LEVEL or nil
+    if tierKey then minL, maxL = nil, nil end
 
     local rows = {}
     for _, id in ipairs(ids) do
         local item = ns:GetItem(id)
         local group = item and ns.EQUIPLOC_GROUP[item.eq]
         if group and (not groupKey or group == groupKey) and (item.q or 1) >= minQ
-            and (not inInstance or inInstance[id]) and ns:ShowsItem(id) then
+            and (not inInstance or inInstance[id]) and ns:ShowsItem(id)
+            and (not tierKey or (ns:ItemTiers(id) or {})[tierKey])
+            and (f.kind == "both" or ns:PassesGearKind(id, item, f.kind)) then
             local eff = ns.EffectiveLevel(item)
-            if (not minL or eff >= minL) and (not maxL or eff <= maxL)
+            if (not minL or eff >= minL) and (not maxL or eff <= maxL) and (not tierMin or eff >= tierMin)
                 and (text == "" or ns.NameMatches(item.n, text))
                 and (not f.usable or ns:IsUsable(item, f.class, level))
                 and (not f.hideDone or ns:GetCompletion(id, f.class) ~= "done") then
@@ -669,7 +677,7 @@ local function buildBrowserRows()
     -- Additional drops (mounts, toys, recipes; each its own toggle): the name search and the dungeon or
     -- zone filter apply; class, slot, level and quality don't (they aren't gear). Listed after
     -- the gear (score -1), not with "Favorites only" or a slot picked.
-    if not f.favOnly and not groupKey then
+    if not f.favOnly and not groupKey and not tierKey then
         for _, kind in ipairs(ns.EXTRA_KINDS) do
             if ns:ExtrasOn(kind) then
                 for _, id in ipairs(ns:ExtraItemIds(kind)) do
@@ -720,6 +728,10 @@ local function buildBrowserRows()
         elseif #rows == 0 and inInstance then
             rows[1] = { kind = "note", text = "No loot from " .. (zone or "this instance")
                 .. " matches these filters (class, slot, quality, Usable only)." }
+        elseif #rows == 0 and tierKey then
+            rows[1] = { kind = "note", text = "No known " .. (ns.BisTierLabel(tierKey, true) or tierKey)
+                .. " gear matches these filters (class, slot, quality, Usable only). Raid loot shows once "
+                .. "the game has confirmed it." }
         elseif #rows == 0 then
             rows[1] = { kind = "note", text = "No items match these filters." }
         end
@@ -1160,6 +1172,7 @@ local function syncBrowserControls()
     W.minBox:SetText(f.minL and tostring(f.minL) or "")
     W.maxBox:SetText(f.maxL and tostring(f.maxL) or "")
     W.classSel:Refresh(); W.specSel:Refresh(); W.slotSel:Refresh(); W.instSel:Refresh(); W.zoneSel:Refresh()
+    W.tierSel:Refresh(); W.kindSel:Refresh()
     W.qualitySel:Refresh(); W.sortSel:Refresh()
     state.syncLevelGroup()
     W.usableCb:SetChecked(f.usable)
@@ -1294,6 +1307,43 @@ local function createBrowseBar(parent)
             .. "are in the dungeon menu. Class, slot, quality and Usable only still apply." },
     })
 
+    -- Content tier: Pre-raid / MC / BWL (Bis.lua).
+    W.tierSel = Skin:Dropdown(bar, 110, {
+        getItems = function()
+            local out = { { value = 0, text = "Any content" } }
+            for _, t in ipairs(ns.BIS_TIERS) do out[#out + 1] = { value = t.key, text = t.long } end
+            return out
+        end,
+        getValue = function() return f.tier end,
+        onSelect = function(v)
+            if v == nil or v == f.tier then return end
+            f.tier = v
+            state.syncLevelGroup()
+            filterChanged()
+        end,
+        tooltip = { "Content tier", "Level 60 gear by where it comes from. Pre-raid: dungeons, quests, crafting, "
+            .. "vendors and world drops, WoW: Forever's new dungeons and zones too (level 50 and up). Molten "
+            .. "Core and Blackwing Lair: that raid's loot, plus quest, vendor and crafted gear that needs the "
+            .. "raid. Item tooltips name the specs each item is best in slot for, per tier." },
+    })
+
+    -- PvE / PvP gear (GearFilters.lua).
+    W.kindSel = Skin:Dropdown(bar, 100, {
+        getItems = function()
+            return { { value = "both", text = "PvE and PvP" }, { value = "pve", text = "PvE only" },
+                { value = "pvp", text = "PvP only" } }
+        end,
+        getValue = function() return f.kind end,
+        onSelect = function(v)
+            if v == nil or v == f.kind then return end
+            f.kind = v
+            filterChanged()
+        end,
+        tooltip = { "PvE or PvP gear", "PvP gear is honor rank gear, battleground reputation gear (Arathi "
+            .. "Basin, Alterac Valley, Warsong Gulch) and gear that only comes from battlegrounds. Everything "
+            .. "else is PvE." },
+    })
+
     -- Level range group: "Level [min] – [max]"
     local lvl = CreateFrame("Frame", nil, bar)
     lvl:SetSize(118, 24)
@@ -1323,7 +1373,7 @@ local function createBrowseBar(parent)
     W.minBox, W.maxBox, W.lvlGroup = minBox, maxBox, lvl
     -- An instance sets its own levels: the range is dimmed (and ignored) while one is chosen.
     function state.syncLevelGroup()
-        local on = f.instance == 0 and f.zone == 0
+        local on = f.instance == 0 and f.zone == 0 and f.tier == 0
         lvl:SetAlpha(on and 1 or 0.4)
         minBox:EnableMouse(on); maxBox:EnableMouse(on)
         if not on then minBox:ClearFocus(); maxBox:ClearFocus() end
@@ -1388,7 +1438,7 @@ local function createBrowseBar(parent)
     W.flow = {
         { f = search },
         { f = W.classSel }, { f = W.specSel }, { f = W.slotSel }, { f = W.instSel }, { f = W.zoneSel },
-        { f = lvl },
+        { f = W.tierSel }, { f = W.kindSel }, { f = lvl },
         { f = W.qualitySel }, { f = W.sortSel },
         { f = W.usableCb }, { f = W.hideCb }, { f = W.favCb }, { f = W.extrasBtn },
         { f = W.count, yo = 6, width = function() return 80 end },
@@ -1958,6 +2008,9 @@ local function revealInBrowser(id, item)
     if f.slot > 0 and ns.SLOT_GROUPS[f.slot].key ~= key then f.slot = 0 end
     if f.instance ~= 0 and not (ns:InstanceItems(f.instance) or {})[id] then f.instance = 0 end
     if f.zone ~= 0 and not (ns:ZoneItems(f.zone) or {})[id] then f.zone = 0 end
+    if f.tier ~= 0 and not ((ns:ItemTiers(id) or {})[f.tier]
+        and (f.tier ~= "PRE" or ns.EffectiveLevel(item) >= ns.BIS_MIN_LEVEL)) then f.tier = 0 end
+    if not ns:PassesGearKind(id, item, f.kind) then f.kind = "both" end
     local eff = ns.EffectiveLevel(item)
     if f.minL and eff < f.minL then f.minL = eff end
     if f.maxL and eff > f.maxL then f.maxL = eff end

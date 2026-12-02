@@ -26,7 +26,7 @@ local defaults = {
     toast = { shown = true, locked = false, w = 300, scale = 1 },
     -- Appearance (Skin.lua): color theme, hand-picked colors over it (colors[key] = {r, g, b}), window
     -- border style and size (borderSize nil = the style's own), blue/orange upgrade numbers, text size
-    skin = { theme = "copper", colors = {}, border = "solid", colorblind = false, textScale = 1 },
+    skin = { theme = "copper", colors = {}, border = "solid", colorblind = false, textScale = 1, tabFont = "inter" },
     -- Gear Browser "Additional drops": mounts and toys listed (with their sources, also on item and
     -- creature/vendor tooltips). Off by default: GearGuide is about gear.
     extras = { mounts = false, toys = false, recipes = false },
@@ -300,6 +300,7 @@ local function tooltipStatNames()
     end
     return tipNames
 end
+ns.TooltipStatNames = tooltipStatNames  -- (set bonus texts, Sets.lua)
 
 local tipStatCache = {}
 -- { key = total } of the "+N Stat" lines in the item's tooltip; nil when the client can't show it yet.
@@ -342,9 +343,10 @@ end
 -- Builds an item record (same shape as Data.lua entries) from the client cache.
 -- Returns nil when the client hasn't cached the item yet.
 function ns:ItemFromLink(link)
-    local name, _, q, il, rl, _, _, _, eq, _, _, c, sc = ns.GetItemInfo(link)
+    local name, _, q, il, rl, _, _, _, eq, _, _, c, sc, _, _, setId = ns.GetItemInfo(link)
     if not name then return nil end
-    return { n = name, q = q, il = il, rl = rl, eq = eq, c = c, sc = sc, st = ns.ReadStats(link) }
+    local set = (tonumber(setId) or 0) > 0 and setId or (ns.ItemSetId and ns:ItemSetId(ns.LinkToId(link))) or nil
+    return { n = name, q = q, il = il, rl = rl, eq = eq, c = c, sc = sc, st = ns.ReadStats(link), set = set }
 end
 
 ---------------------------------------------------------------------------
@@ -570,6 +572,8 @@ end
 -- (only then: gear, level or settings changes don't touch them).
 function ns:InvalidateSourceIndexes()
     self.instanceIndex, self.zoneIndex = nil, nil
+    if self.InvalidateBis then self:InvalidateBis() end  -- content tiers and best in slot (Bis.lua)
+    if self.InvalidateGearKinds then self:InvalidateGearKinds() end  -- PvP gear by source (GearFilters.lua)
     self:RequestRefresh()
 end
 
@@ -947,9 +951,83 @@ local FOREVER_DUNGEONS = {
     { name = "Shaper's Terrace", min = 58, max = 60 },
 }
 
+-- Level ranges come from the game's Group Finder (its dungeon list: "Deadmines (17 - 26)"), matched
+-- by instance map ID, else by name; wings and gates (Scarlet Monastery, Dire Maul, Blackrock Spire,
+-- Stratholme) are merged into one range.
+-- Instance map ID by area ID, to match the Group Finder's entries.
+local INSTANCE_MAPS = {
+    [2437] = 389, [718] = 43, [1581] = 36, [209] = 33, [719] = 48, [717] = 34, [721] = 90, [491] = 47,
+    [796] = 189, [722] = 129, [1337] = 70, [1176] = 209, [2100] = 349, [1477] = 109, [1584] = 230,
+    [1583] = 229, [2057] = 289, [2017] = 329, [2557] = 429, [2717] = 409, [2677] = 469, [3456] = 533,
+    [2159] = 249, [1977] = 309, [3429] = 509, [3428] = 531,
+}
+-- Without the Group Finder (other clients), by area ID: { lowest level allowed in, highest level }
+-- from the cmangos classic-db world database (GPL-3.0): the entrance's required level
+-- (areatrigger_teleport) and the instance's top level (instance_template; none = 60). Zul'Farrak,
+-- Sunken Temple and the raids without an entry level use the instance's lowest level.
+local INSTANCE_LEVELS = {
+    [2437] = { 8, 22 },  [718] = { 10, 24 },  [1581] = { 10, 26 }, [209] = { 10, 26 },  -- RFC, WC, DM, SFK
+    [719] = { 10, 34 },  [717] = { 15, 34 },  [721] = { 15, 40 },  [491] = { 15, 40 },  -- BFD, Stockade, Gnomer, RFK
+    [796] = { 20, 48 },  [722] = { 25, 47 },  [1337] = { 30, 51 }, [1176] = { 43, 54 }, -- SM, RFD, Uldaman, ZF
+    [2100] = { 35, 58 }, [1477] = { 50, 60 }, [1584] = { 40, 60 }, [1583] = { 45, 60 }, -- Mara, ST, BRD, BRS
+    [2057] = { 45, 60 }, [2017] = { 45, 60 }, [2557] = { 45, 60 },                      -- Scholo, Strat, DM
+    [2717] = { 50, 60 }, [2677] = { 50, 60 }, [3456] = { 51, 60 }, [2159] = { 60, 60 }, -- MC, BWL, Naxx, Ony
+    [1977] = { 60, 60 }, [3429] = { 60, 60 }, [3428] = { 60, 60 },                      -- ZG, AQ20, AQ40
+}
+
 -- Zone names compared loosely: the game may say "The Drowned City" where the list says "Drowned City".
 local function nameKey(name)
     return (name:lower():gsub("^the%s+", ""))
+end
+
+-- The Group Finder's level ranges: { byMap = { [map ID] = { lo, hi } }, byName = { [name] = ... } },
+-- read once per session (false: the client has no Group Finder).
+-- Its activity names, where they differ from the instance's: wings and gates are merged
+-- ("Scarlet Cathedral", "Dire Maul (East)", "Stratholme (Main Gate)", "Lower Blackrock Spire").
+local FINDER_ALIASES = { ["stormwind stockades"] = "stockade" }
+local function finderBaseName(name)
+    local base = name:gsub("%s*%b()%s*$", ""):gsub("%s+%-%s+.*$", "")
+    base = base:gsub("^Lower%s+", ""):gsub("^Upper%s+", "")
+    if base:match("^Scarlet %S+$") then base = "Scarlet Monastery" end
+    local key = nameKey(base)
+    return FINDER_ALIASES[key] or key
+end
+
+local finderLevels
+local function groupFinderLevels()
+    if finderLevels ~= nil then return finderLevels end
+    finderLevels = false
+    local getInfo = C_LFGList and C_LFGList.GetActivityInfoTable
+    if not getInfo then return false end
+    local cap = (GetMaxPlayerLevel and ns.Plain(GetMaxPlayerLevel())) or 60
+    local out, any = { byMap = {}, byName = {} }, false
+    local function merge(t, key, lo, hi)
+        local r = t[key]
+        if r then r[1], r[2] = math.min(r[1], lo), math.max(r[2], hi) else t[key] = { lo, hi } end
+    end
+    local function level(...)  -- the first level that's set
+        for i = 1, select("#", ...) do
+            local v = ns.Plain((select(i, ...)))
+            if type(v) == "number" and v > 0 then return v end
+        end
+    end
+    for id = 1, 3000 do
+        local ok, info = pcall(getInfo, id)
+        local name = ok and type(info) == "table" and ns.Plain(info.fullName)
+        if type(name) == "string" and name ~= "" then
+            -- The range the Group Finder shows: "(17 - 26)".
+            local lo = level(info.minLevelSuggestion, info.minLevel)
+            local hi = level(info.maxLevelSuggestion, info.maxLevel)
+            if lo and hi and lo > 1 and lo <= hi and hi <= cap then
+                local map = ns.Plain(info.mapID)
+                if type(map) == "number" and map > 1 then merge(out.byMap, map, lo, hi) end
+                merge(out.byName, finderBaseName(name), lo, hi)
+                any = true
+            end
+        end
+    end
+    finderLevels = any and out or false
+    return finderLevels
 end
 
 function ns:InstanceIndex()
@@ -958,7 +1036,7 @@ function ns:InstanceIndex()
     local areas, byName = {}, {}
     local function addArea(key, name, raid)
         if areas[key] or not name or name == "" then return areas[key] end
-        areas[key] = { area = key, name = name, raid = raid or false, items = {} }
+        areas[key] = { area = key, name = name, raid = raid or false, items = {}, levels = INSTANCE_LEVELS[key] }
         byName[nameKey(name)] = areas[key]
         return areas[key]
     end
@@ -976,6 +1054,13 @@ function ns:InstanceIndex()
     -- Instances the player looted in that the shipped data doesn't know (new dungeons): by name.
     for name, kind in pairs(GearGuideLearned.instanceZones or {}) do
         if not byName[nameKey(name)] then addArea(name, name, kind == "raid") end
+    end
+    local finder = groupFinderLevels()
+    if finder then
+        for key, inst in pairs(areas) do
+            local r = finder.byMap[INSTANCE_MAPS[key] or 0] or finder.byName[nameKey(inst.name)]
+            if r then inst.levels = r end
+        end
     end
     local function instanceOf(z)
         if type(z) == "number" then return areas[z] end
@@ -1023,25 +1108,29 @@ function ns:InstanceIndex()
     end
     addSeen(GearGuideLearned.sources)
     addSeen(GearGuideLearned.shared)
-    -- Sorted by the level of their loot (median wearable level), dungeons before raids, and labeled
-    -- with the middle of that range (most of the loot, without the odd outlier).
+    -- Labeled with the instance's level range (lowest level allowed in to highest recommended),
+    -- sorted by it, dungeons before raids. Instances without a known range (new ones learned in
+    -- game) use the level of their gear: the middle of it, without the odd outlier. Only gear
+    -- counts there: recipes ("requires level 1") would pull the range down to 1.
     local list = {}
     for _, inst in pairs(areas) do
-        local levels = {}
+        local levels, any = {}, false
         for id in pairs(inst.items) do
             local item = self:GetItem(id)
-            if item then levels[#levels + 1] = ns.EffectiveLevel(item) end
+            if item then
+                any = true
+                if item.eq and ns.EQUIPLOC_GROUP[item.eq] then levels[#levels + 1] = ns.EffectiveLevel(item) end
+            end
         end
-        inst.noLoot = #levels == 0
-        if #levels > 0 then
+        inst.noLoot = not any
+        if inst.levels then  -- listed even before any of its loot is known
+            inst.minL, inst.maxL = inst.levels[1], inst.levels[2]
+            inst.midL = (inst.minL + inst.maxL) / 2
+            list[#list + 1] = inst
+        elseif #levels > 0 then
             table.sort(levels)
             local function at(p) return levels[math.max(1, math.min(#levels, math.floor(#levels * p + 0.5)))] end
             inst.minL, inst.midL, inst.maxL = at(0.2), at(0.5), at(0.8)
-            list[#list + 1] = inst
-        elseif inst.levels then
-            -- Known to exist, loot not yet: listed with the dungeon's own level range.
-            inst.minL, inst.maxL = inst.levels[1], inst.levels[2]
-            inst.midL = (inst.minL + inst.maxL) / 2
             list[#list + 1] = inst
         end
     end
@@ -1734,6 +1823,8 @@ local function weightsFor(item, weights, ctx)
 end
 ns.ScoringWeights = weightsFor
 
+-- ctx.wornSets (the set pieces worn, from ns:WornSets / ns:SetCounts): a set piece also scores the
+-- set bonus it completes (Sets.lua).
 function ns:Score(item, weights, ctx)
     weights = weightsFor(item, weights, ctx)
     ctx.armorMax = self:ArmorMax(ctx.class, math.max(ctx.level, item.rl or 0))
@@ -1745,7 +1836,11 @@ function ns:Score(item, weights, ctx)
         end
         return 0
     end
-    return tonumber(result) or 0
+    result = tonumber(result) or 0
+    if item.set and ctx.wornSets and self.SetBonusValue then
+        result = result + self:SetBonusValue(item, weights, ctx)
+    end
+    return result
 end
 
 ---------------------------------------------------------------------------
@@ -1821,6 +1916,7 @@ events:SetScript("OnEvent", function(_, event, arg1)
         GearGuideLearned.prices = GearGuideLearned.prices or {}  -- [itemID][vendor] = { g = copper, c = costs }
         GearGuideLearned.spots = GearGuideLearned.spots or {}          -- [creature][uiMapID] = { x1, y1, ... }
         GearGuideLearned.spotZones = GearGuideLearned.spotZones or {}  -- [creature] = zone name
+        GearGuideLearned.sets = GearGuideLearned.sets or {}            -- [set id] = bonuses read from tooltips (Sets.lua)
         GearGuideHarvest = GearGuideHarvest or {}
         GearGuideHarvest.items = GearGuideHarvest.items or {}
         GearGuideHarvest.scan = GearGuideHarvest.scan or {}
@@ -1943,6 +2039,8 @@ SlashCmdList.GEARGUIDE = function(msg)
         GearGuideDB.notifiedBuild = nil
         ns.Print("Maintainer mode " .. (GearGuideDB.maintainer and "on: you'll be reminded to rescan after patches."
             or "off."))
+    elseif cmd == "rollpreview" or cmd == "roll" then
+        ns:PreviewLootRoll()  -- Party.lua: a sample roll with GearGuide's window (nothing is rolled)
     elseif cmd == "inspect" then
         ns:InspectTarget()  -- Party.lua: the target's gear as a build in the Build Simulator
     elseif cmd == "unmark" then
@@ -1998,7 +2096,7 @@ SlashCmdList.GEARGUIDE = function(msg)
         ns:RequestRefresh()
         ns.Print("Forgot all items, sources and variants learned in game or shared by other players.")
     else
-        ns.Print("Commands: /gg (toggle window), /gg browse, /gg rec, /gg settings, /gg inspect (target's gear into the Build Simulator), /gg mini [count|auto|hover|opacity 0-100|scale 60-160], /gg minimap, "
+        ns.Print("Commands: /gg (toggle window), /gg browse, /gg rec, /gg settings, /gg inspect (target's gear into the Build Simulator), /gg rollpreview (a sample loot roll), /gg mini [count|auto|hover|opacity 0-100|scale 60-160], /gg minimap, "
             .. "/gg spec [name], /gg range <below> <above>, /gg sharing [on|off], /gg unknown [on|off], /gg ej, /gg scan [pause|status|reset|full|extend], /gg status, /gg unmark, /gg forget")
     end
 end

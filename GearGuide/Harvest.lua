@@ -53,6 +53,7 @@ local EQUIP_PATTERNS = {  -- matched against the lowercased tooltip line, first 
     { "expertise by (%d+)%%", "EXPERTISE" },                   -- Forever: reduces dodge/parry
     { "chance to be dodged or parried by (%d+)%%", "EXPERTISE" },
 }
+ns.EQUIP_PATTERNS = EQUIP_PATTERNS  -- also read set bonus texts (Sets.lua)
 
 local classPattern
 local classByName
@@ -75,10 +76,14 @@ function ns:ReadTooltipInto(link, rec)
     local ok = pcall(tip.SetHyperlink, tip, link)
     if not ok then return rec end
     rec.st = rec.st or {}
+    local setLines  -- the set section ("Earthfury Raiment (0/8)", its pieces and bonuses): not the item's stats
     for i = 2, tip:NumLines() do
         local fs = _G["GearGuideScanTooltipTextLeft" .. i]
-        local text = fs and fs:GetText()
-        if text then
+        local text = fs and ns.Plain(fs:GetText())  -- secret text (some instances) can't be compared
+        if text and not setLines and ns.Sets and ns.Sets.HeaderOf(text) then setLines = {} end
+        if setLines then
+            if text then setLines[#setLines + 1] = text end
+        elseif text then
             if text == ITEM_UNIQUE or text == ITEM_UNIQUE_EQUIPPABLE then
                 rec.u = 1
             elseif ITEM_RANDOM_ENCHANT and text == ITEM_RANDOM_ENCHANT then
@@ -103,14 +108,20 @@ function ns:ReadTooltipInto(link, rec)
         end
     end
     tip:Hide()
+    if setLines and rec.set and self.LearnSetTooltip then self:LearnSetTooltip(rec.set, setLines) end
     return rec
 end
 
 -- Full record: client item info + stats + tooltip extras. nil if the client hasn't got the item yet.
 function ns:BuildFullRecord(linkOrId)
-    local name, link, q, il, rl, _, _, _, eq, _, _, c, sc = ns.GetItemInfo(linkOrId)
+    local name, link, q, il, rl, _, _, _, eq, _, _, c, sc, _, _, setId = ns.GetItemInfo(linkOrId)
     if not name then return nil end
     local rec = { n = name, q = q, il = il, rl = rl, eq = eq, c = c, sc = sc, st = ns.ReadStats(link) }
+    if (tonumber(setId) or 0) > 0 then
+        rec.set = setId
+    elseif ns.ItemSetId then  -- the client may not say; the shipped data (cmangos) may
+        rec.set = ns:ItemSetId(ns.LinkToId(link))
+    end
     return self:ReadTooltipInto(link, rec)
 end
 
@@ -151,9 +162,23 @@ local function reportProgress()
     end
 end
 
+-- What only the shipped database knows (the client's item info doesn't say): honor rank gear,
+-- reputation requirement, faction, vendor prices. A record read in game replaces the shipped one
+-- (GetItem), so it carries these over: without them the PvE/PvP filter, the faction filter and
+-- BiS (no rank gear) would treat a re-read Marshal's or Highlander's piece as ordinary gear.
+local SHIPPED_ONLY = { "hr", "rp", "fa", "bp", "vp" }
+local function keepShippedFlags(id, rec)
+    local shipped = GearGuide_Data.items and GearGuide_Data.items[id]
+    if not shipped or not rec then return end
+    for _, k in ipairs(SHIPPED_ONLY) do
+        if rec[k] == nil and shipped[k] ~= nil then rec[k] = shipped[k] end
+    end
+end
+
 local function store(id)
     local rec = ns:BuildFullRecord(id)
     if rec and isGearLoc(rec.eq) then
+        keepShippedFlags(id, rec)
         GearGuideHarvest.items[id] = rec
         return true
     end
@@ -323,6 +348,9 @@ end
 -- Each one is asked from the client in the background; the client's record (WoW: Forever's real
 -- stats) goes into GearGuideHarvest.items, which makes the item show. Items the client doesn't
 -- know stay hidden. One request per tick, out of combat, and each item only a few times a session.
+-- Set items (item.set) go through the same queue once: scans before 0.18.1 read a set's bonuses
+-- ("(2) Set: +10 Attack Power") as the item's own stats, and reading them again also learns the
+-- set's bonuses. A record with .set was read by the fixed reader.
 ---------------------------------------------------------------------------
 local VERIFY_INTERVAL = 0.25
 local VERIFY_TRIES = 3
@@ -331,7 +359,8 @@ function ns:VerifyProvisional()
     if verifyTicker or not getInstant then return end
     local queue, tries, confirmed, unknown = {}, {}, 0, 0
     for id, item in pairs(GearGuide_Data.items or {}) do
-        if item.pv and not GearGuideHarvest.items[id] then queue[#queue + 1] = id end
+        local h = GearGuideHarvest.items[id]
+        if (item.pv and not h) or (item.set and not (h and h.set)) then queue[#queue + 1] = id end
     end
     if #queue == 0 then return end
     table.sort(queue)
@@ -343,7 +372,7 @@ function ns:VerifyProvisional()
             verifyTicker:Cancel(); verifyTicker = nil
             if confirmed > 0 then ns:InvalidateItems() end
             if GearGuideDB.maintainer then
-                ns.Print(string.format("Raid items checked: %d confirmed by the client, %d unknown, %d not answered.",
+                ns.Print(string.format("Raid and set items checked: %d confirmed by the client, %d unknown, %d not answered.",
                     confirmed, unknown, #queue - confirmed - unknown))
             end
             return
@@ -370,6 +399,8 @@ end
 
 -- Called by Core at PLAYER_LOGIN: resume an interrupted scan, or start the first one.
 function ns:InitHarvest()
+    -- Records read by older versions (0.18.x re-read set items) lack the shipped-only flags.
+    for id, rec in pairs(GearGuideHarvest.items) do keepShippedFlags(id, rec) end
     C_Timer.After(20, function() ns:VerifyProvisional() end)
     local s = S()
     if s.running then

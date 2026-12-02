@@ -160,6 +160,7 @@ local function call(f, ...)
 end
 
 local function plainText(s)
+    s = ns.Plain(s)
     if type(s) ~= "string" then return nil end
     s = s:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
     return s:match("^%s*(.-)%s*$")
@@ -229,13 +230,23 @@ local function showsName(frame, names)
     return type(parent) == "table" and parent.GetRegions ~= nil and regionsMatchName(names, parent:GetRegions())
 end
 
-local function iconRegion(frame, icons)
-    for _, r in ipairs({ frame:GetRegions() }) do
+-- One look per frame: its shown textures are matched against every reward's icon at once
+-- (byIcon: tostring(icon) -> rewards with that icon), then the reward's name is checked.
+local function badgeIfReward(f, byIcon)
+    if (f.IsForbidden and f:IsForbidden()) or not (f.IsVisible and f:IsVisible()) then return end
+    -- Skip our own badges, and buttons the bag hook already labels with their own item.
+    if shown[f] or not f.GetRegions then return end
+    for _, r in ipairs({ f:GetRegions() }) do
         if r.GetObjectType and r:GetObjectType() == "Texture" and r:IsShown() then
-            local tex = r:GetTexture()
-            if tex ~= nil then
-                for _, ic in pairs(icons) do
-                    if tostring(tex) == tostring(ic) then return r end
+            local tex = ns.Plain(r:GetTexture())  -- secret on some frames (the buff bar): skip those
+            local list = tex ~= nil and byIcon[tostring(tex)]
+            if list then
+                for _, rw in ipairs(list) do
+                    if showsName(f, rw.names) then
+                        Badges.Update(f, rw.link, r)
+                        questBadged[f] = true
+                        return
+                    end
                 end
             end
         end
@@ -250,20 +261,20 @@ function Badges.ScanQuestRewards()
     if not enabled() or type(EnumerateFrames) ~= "function" then return end
     local rewards = Badges.QuestRewards()
     if #rewards == 0 then return end
+    local byIcon = {}
+    for _, rw in ipairs(rewards) do
+        for _, ic in pairs(rw.icons) do
+            local key = tostring(ic)
+            local list = byIcon[key] or {}
+            byIcon[key] = list
+            if list[#list] ~= rw then list[#list + 1] = rw end
+        end
+    end
     local f = EnumerateFrames()
     while f do
-        local usable = not (f.IsForbidden and f:IsForbidden()) and f.IsVisible and f:IsVisible()
-        -- Skip our own badges, and buttons the bag hook already labels with their own item.
-        if usable and not shown[f] and f.GetRegions then
-            for _, rw in ipairs(rewards) do
-                local icon = iconRegion(f, rw.icons)
-                if icon and showsName(f, rw.names) then
-                    Badges.Update(f, rw.link, icon)
-                    questBadged[f] = true
-                    break
-                end
-            end
-        end
+        -- This walks every frame in the game (Blizzard's, other addons'): one we can't read (secret
+        -- values, forbidden frames) is skipped quietly instead of raising an error for the player.
+        pcall(badgeIfReward, f, byIcon)
         f = EnumerateFrames(f)
     end
 end

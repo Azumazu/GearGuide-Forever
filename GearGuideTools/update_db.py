@@ -503,8 +503,12 @@ def unpack_loc(loc: list) -> list:
 
 
 def write_lua(out: Path, items: dict[int, dict], meta: dict, header: list[str] | None = None,
-              randoms: dict[int, list] | None = None) -> None:
-    """randoms: {group: [suffix id, chance, ...]} for items with random variants (item.rg = group)."""
+              randoms: dict[int, list] | None = None, npcs: dict[int, str] | None = None,
+              sets: dict[int, dict] | None = None) -> None:
+    """randoms: {group: [suffix id, chance, ...]} for items with random variants (item.rg = group).
+    npcs: {creature id: name} (GearGuide_Data.npcs): names creatures from their GUID when the
+    game hides the name (dungeons).
+    sets: {set id: {n, size, b}} (GearGuide_Data.sets): set bonuses learned in game."""
     items = {iid: dict(rec) for iid, rec in items.items()}  # don't mutate the caller's records
     tag_item_factions(items)
     pool, locs = intern_sources(items)
@@ -525,6 +529,14 @@ def write_lua(out: Path, items: dict[int, dict], meta: dict, header: list[str] |
         lines += [f"R[{g}]={lua_val(pack_numbers(randoms[g]))}" for g in sorted(randoms) if g in used]
     lines.append("local I = GearGuide_Data.items")
     lines += [f"I[{iid}]={lua_val(items[iid])}" for iid in sorted(items)]
+    if npcs:
+        lines.append("GearGuide_Data.npcs = {}")
+        lines.append("local N = GearGuide_Data.npcs")
+        lines += [f"N[{nid}]={lua_val(npcs[nid])}" for nid in sorted(npcs)]
+    if sets:
+        lines.append("GearGuide_Data.sets = {}")
+        lines.append("local T = GearGuide_Data.sets")
+        lines += [f"T[{sid}]={lua_val(sets[sid])}" for sid in sorted(sets)]
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_suffix(".lua.tmp")
     tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")

@@ -939,6 +939,24 @@ def add_missed_gear(items: dict[int, dict], store: QuestieStore, dump: Path | No
     return added
 
 
+def npc_names(questie_path: Path, items: dict[int, dict]) -> dict[int, str]:
+    """{creature id: name} for every creature named in a drop source of `items` (all its IDs:
+    the same name can be several creature entries). In dungeons the game can hide a creature's
+    name from addons but not its GUID, which holds the creature ID."""
+    wanted = set()
+    for rec in items.values():
+        for s in rec.get("src") or []:
+            if isinstance(s, dict) and s.get("t") == "drop" and s.get("n"):
+                wanted.add(s["n"])
+    store = QuestieStore(find_toc(questie_path))
+    out = {}
+    for nid in store.ids("Npc"):
+        name = store.name("Npc", nid)
+        if name in wanted:
+            out[nid] = name
+    return out
+
+
 def merge_sources(items: dict[int, dict], questie_path: Path, chances: dict | None = None) -> tuple[int, int]:
     """Adds Questie sources to GearGuide items in place. Returns (items with new sources, sources added).
     chances: optional drop chances (import_cmangos.drop_chances), also added to matching known sources."""
@@ -964,8 +982,13 @@ def merge_sources(items: dict[int, dict], questie_path: Path, chances: dict | No
         known = {(s.get("t"), s.get("n")): s for s in have if isinstance(s, dict)}
         for s in new:
             old = known.get((s.get("t"), s.get("n")))
-            if old is not None and s.get("dc") and not old.get("dc"):
-                old["dc"] = s["dc"]
+            if old is not None:
+                # Seen in game too: the learned copy keeps what it has, Questie fills in what it
+                # lacks (drop chance, faction "f", map location "l"...). Without this, a vendor
+                # visited in game lost Questie's faction, so its Alliance-only gear lost "fa".
+                for k, v in s.items():
+                    if v not in (None, "") and old.get(k) in (None, ""):
+                        old[k] = v
         fresh = [s for s in new if (s.get("t"), s.get("n")) not in known]
         if fresh:
             have.extend(fresh)

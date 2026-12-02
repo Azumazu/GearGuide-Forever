@@ -54,8 +54,21 @@ def changelog_entry(ver: str) -> str:
     return f"GearGuide {ver}"
 
 
+DEV_FILES = {"Dev.lua"}  # dev-only files (GearGuideTools/dev_addon), also when that folder isn't checked out
+
+
+def check_no_dev_files() -> None:
+    """Stop if a dev-only file is in the addon or its TOC (dev.py adds them to the game copy only)."""
+    dev = DEV_FILES | {p.name for p in (ROOT / "GearGuideTools" / "dev_addon").glob("*.lua")}
+    toc = TOC.read_text(encoding="utf-8")
+    leaked = sorted(n for n in dev if (ADDON / n).exists() or re.search(rf"^{re.escape(n)}\s*$", toc, re.M))
+    if leaked:
+        raise SystemExit(f"Dev-only file(s) in the addon or its TOC, not packaging: {', '.join(leaked)}")
+
+
 def make_zip(ver: str | None = None) -> Path:
     ver = ver or version()
+    check_no_dev_files()
     RELEASES.mkdir(exist_ok=True)
     path = RELEASES / f"GearGuide-{ver}.zip"
     tmp = path.with_suffix(".zip.tmp")
