@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.19.1 (2026-12-02)
+
+### Changes
+
+- Loot roll window: several rolls at once no longer overlap. One window shows at a time and the others wait their turn ("2 more rolls waiting"); each result shows its full 8 seconds. The window sits on the topmost roll frame.
+- Loot roll result: just WINNER! or YOU WON!, the winner, the item and the winning roll. Everyone's rolls show while the roll is going.
+- Loot roll window: the extra "Not checked" note under the list is gone (the member's row already says it).
+- Settings: one sub tab per feature (General, Appearance, Recommendations, Tooltips, Loot, Mini Tracker, Stat Weights). The tabs wrap onto a second row in a narrow window.
+
+### Database
+
+- Removed 117 of Blizzard's internal placeholder items ("90 Epic Rogue Spaulders", "63 Green ..."). They aren't real gear and showed as "Not discovered".
+- Item database rebuilt from client build 70888: 14544 gear items.
+- Changed 8: Filcher's Cowl (219343), Gravetoll Gavel (276069), The Black Helm (276071), Band of the Damned (276073), Flame Seared Sword (284667), Tattered Explorer's Cuffs (287039), Dinosaur Hide Belt (287040), Pylon Poker (287046)
+
 ## 0.19.0 (2026-12-02)
 
 ### New

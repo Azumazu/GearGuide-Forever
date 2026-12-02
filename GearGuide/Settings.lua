@@ -1,7 +1,8 @@
 local _, ns = ...
 
--- Settings tab of the main window: every user-adjustable option, on three sub tabs (General,
--- Tracker & pop-up, Stat weights), each its own scrollable page.
+-- Settings tab of the main window: every user-adjustable option, on one sub tab per feature
+-- (General, Appearance, Recommendations, Tooltips, Loot, Mini Tracker, Stat Weights), each its own
+-- scrollable page. The sub tabs wrap onto a second row when the window is narrow.
 -- Public: ns:CreateSettingsPanel(parent) -> panel (panel:Refresh() re-reads every control,
 --         panel:ShowPage(key), panel:ScrollToSection(key) opens the section's sub tab),
 --         ns:SetWindowScale(s), ns:SetMinQuality(q), ns:SetLevelRange(behind, ahead)
@@ -188,16 +189,35 @@ function ns:CreateSettingsPanel(parent)
 
         page.frame, page.body, page.y, page.sectionY = frame, body, 4, {}
         page.tab = Skin:Tab(strip, title, SUBTAB_H)
-        if #order == 0 then
-            page.tab:SetPoint("BOTTOMLEFT", strip, "BOTTOMLEFT", 0, 0)
-        else
-            page.tab:SetPoint("LEFT", pages[order[#order]].tab, "RIGHT", 2, 0)
-        end
         page.tab:SetScript("OnClick", function() panel:ShowPage(key) end)
+        page.tab:HookScript("OnSizeChanged", function() panel:LayoutTabs() end)  -- tab font changed
         pages[key] = page
         order[#order + 1] = key
         return page
     end
+
+    -- Tabs left to right, wrapping onto another row when the strip is too narrow for them all; the
+    -- pages start under the last row.
+    local laying
+    function panel:LayoutTabs()
+        if laying or #order == 0 then return end
+        laying = true
+        local width = strip:GetWidth() or 0
+        if width <= 0 then width = math.huge end
+        local x, row = 0, 0
+        for _, key in ipairs(order) do
+            local tab = pages[key].tab
+            local w = tab:GetWidth() or 0
+            if x > 0 and x + w > width then x, row = 0, row + 1 end
+            tab:ClearAllPoints()
+            tab:SetPoint("TOPLEFT", strip, "TOPLEFT", x, -row * SUBTAB_H)
+            x = x + w + 2
+        end
+        strip:SetHeight((row + 1) * SUBTAB_H)
+        panel.tabRows = row + 1
+        laying = nil
+    end
+    strip:SetScript("OnSizeChanged", function() panel:LayoutTabs() end)
 
     -- Builders write to the page being built.
     local pg
@@ -339,6 +359,23 @@ function ns:CreateSettingsPanel(parent)
     panel.scale = stepper("Window scale", function() return tonumber(GearGuideDB.window.scale) or 1 end,
         function(v) ns:SetWindowScale(v) end, 0.7, 1.5, 0.05, pct)
 
+    section("World map", "when you click a source's map button")
+    panel.routes = check("Draw patrol routes",
+        function() return GearGuideDB.map.routes ~= false end,
+        function(on) GearGuideDB.map.routes = on end,
+        "Lines showing where roaming vendors and patrolling rare mobs walk.")
+    panel.waypoint = check("Set a waypoint arrow",
+        function() return GearGuideDB.map.waypoint ~= false end,
+        function(on) GearGuideDB.map.waypoint = on end,
+        "Also places the game's own map pin and navigation arrow on the spot (and TomTom's arrow, if you "
+        .. "have TomTom). Off by default: GearGuide's shaded areas and pins already show where to go.")
+    finishPage()
+
+    ---------------------------------------------------------------------------
+    -- Page 2: Appearance
+    ---------------------------------------------------------------------------
+    pg = newPage("appearance", "Appearance")
+
     section("Appearance", "colors and window border", "appearance")
     local skin = function() return GearGuideDB.skin end
     -- A small square of the theme's accent color before its name.
@@ -440,72 +477,12 @@ function ns:CreateSettingsPanel(parent)
         reload:SetScript("OnClick", function() if ReloadUI then ReloadUI() end end)
         pg.y = pg.y + Skin.CONTROL_H + 6
     end
+    finishPage()
 
-    section("In the game", "tooltips, item icons, loot")
-    panel.iconBadges = check("Upgrade numbers on items",
-        function() return GearGuideDB.iconBadges ~= false end,
-        function(on) ns.Badges.SetEnabled(on) end,
-        "On item icons in your bags, the bank, merchants, loot and quest rewards (in any quest window), "
-        .. "and in item tooltips: how the item scores against what you wear, green when it's better, "
-        .. "red when it's worse.")
-    panel.tipBis = check("Best in slot on item tooltips",
-        function() return GearGuideDB.tipBis ~= false end,
-        function(on) GearGuideDB.tipBis = on and true or false end,
-        "Item tooltips name every class and spec the item is best in slot for at level 60, in each "
-        .. "content tier: \"BiS: Fury Warrior (MC)\". Pre-raid is dungeons, quests, crafting, vendors and "
-        .. "world drops (WoW: Forever's new ones too); MC and BWL add that raid's loot. Worked out from "
-        .. "GearGuide's own stat weights and item sources, not from a community list.")
-    panel.lootRolls = check("Loot roll help",
-        function() return GearGuideDB.lootRollHelp ~= false end,
-        function(on) GearGuideDB.lootRollHelp = on and true or false end,
-        "On group loot rolls, a panel on top of the roll window shows what the item is worth to you and to "
-        .. "each party member it's an upgrade for (also printed in chat). Party members' gear is read with the game's Inspect when they're near you, so they "
-        .. "don't need GearGuide.")
-    do
-        local rollPreview = Skin:Button(pg.body, "Preview")
-        rollPreview:SetPoint("LEFT", panel.lootRolls, "RIGHT", 12, 0)
-        rollPreview:SetScript("OnClick", function() ns:PreviewLootRoll() end)
-        tooltip(rollPreview, "Preview", "Shows a sample loot roll with GearGuide's window on it: sample party "
-            .. "members pick over a few seconds, and the Need, Greed and Pass buttons pick for you. Nothing is "
-            .. "rolled. Drag it to see other spots; it closes after 30 seconds. Also /gg rollpreview.")
-    end
-    panel.levelUpGear = check("Upgrades on level up",
-        function() return GearGuideDB.levelUpGear ~= false end,
-        function(on) GearGuideDB.levelUpGear = on and true or false end,
-        "When you level up, lists the gear in your bags and bank that you can wear now and that beats what "
-        .. "you have on. The bank is remembered each time you open it.")
-    panel.announceDrops = check("Announce new drop locations",
-        function() return GearGuideDB.announceDrops ~= false end,
-        function(on) GearGuideDB.announceDrops = on and true or false end,
-        "When you loot gear from a creature that isn't listed as a source for it yet, shows "
-        .. "\"New drop location discovered for [item]\" on screen and in chat.")
-
-    section("Creature tooltips", "the gear a creature drops", "creatureTips")
-    local tipDrops = function() return GearGuideDB.tipDrops end
-    panel.creatureTips = check("Show gear drops on creature tooltips",
-        function() return GearGuideDB.creatureTips end,
-        function(on) GearGuideDB.creatureTips = on and true or false end,
-        "Mouse over a creature to see the gear it drops, with the drop chance and the score gain over what "
-        .. "you have equipped.")
-    panel.tipShow = dropdown("Which drops", ns.TIP_DROP_SHOW,
-        function() return tipDrops().show end,
-        function(v) tipDrops().show = v end,
-        "Upgrades and favorites: the items the Recommended list picks for you. Gear your class can use: "
-        .. "every drop you could wear. All gear: everything. Favorites always show.")
-    panel.tipQuality = dropdown("Lowest quality", QUALITY_ITEMS,
-        function() return tonumber(tipDrops().minQuality) or 2 end,
-        function(v) tipDrops().minQuality = v end,
-        "Drops below this quality are left off creature tooltips.")
-    panel.tipBracket = dropdown("Item level bracket", ns.TIP_DROP_BRACKETS,
-        function() return tipDrops().bracket end,
-        function(v) tipDrops().bracket = v end,
-        "Only drops whose required level is in this bracket. Your recommendation range: the levels below and "
-        .. "above yours set under Recommendations.")
-    panel.tipWorld = check("Include BoE world drops",
-        function() return tipDrops().world ~= false end,
-        function(on) tipDrops().world = on and true or false end,
-        "Bind-on-equip gear that any creature of the right level can drop, usually at well under 1%. "
-        .. "Listed after the creature's own loot.")
+    ---------------------------------------------------------------------------
+    -- Page 3: Recommendations
+    ---------------------------------------------------------------------------
+    pg = newPage("recommend", "Recommendations")
 
     section("Recommendations", "also used by the mini tracker")
     panel.behind = stepper("Levels below your level", function() return GearGuideDB.levelBehind or 5 end,
@@ -553,23 +530,118 @@ function ns:CreateSettingsPanel(parent)
         controls[#controls + 1] = c
         panel.ignored = c
     end
-
-    section("World map", "when you click a source's map button")
-    panel.routes = check("Draw patrol routes",
-        function() return GearGuideDB.map.routes ~= false end,
-        function(on) GearGuideDB.map.routes = on end,
-        "Lines showing where roaming vendors and patrolling rare mobs walk.")
-    panel.waypoint = check("Set a waypoint arrow",
-        function() return GearGuideDB.map.waypoint ~= false end,
-        function(on) GearGuideDB.map.waypoint = on end,
-        "Also places the game's own map pin and navigation arrow on the spot (and TomTom's arrow, if you "
-        .. "have TomTom). Off by default: GearGuide's shaded areas and pins already show where to go.")
     finishPage()
 
     ---------------------------------------------------------------------------
-    -- Page 2: Mini tracker and the Gear Acquired pop-up
+    -- Page 4: Tooltips
     ---------------------------------------------------------------------------
-    pg = newPage("tracker", "Tracker & Pop-up")
+    pg = newPage("tooltips", "Tooltips")
+
+    section("Item tooltips", "upgrade numbers and best in slot")
+    panel.iconBadges = check("Upgrade numbers on items",
+        function() return GearGuideDB.iconBadges ~= false end,
+        function(on) ns.Badges.SetEnabled(on) end,
+        "On item icons in your bags, the bank, merchants, loot and quest rewards (in any quest window), "
+        .. "and in item tooltips: how the item scores against what you wear, green when it's better, "
+        .. "red when it's worse.")
+    panel.tipBis = check("Best in slot on item tooltips",
+        function() return GearGuideDB.tipBis ~= false end,
+        function(on) GearGuideDB.tipBis = on and true or false end,
+        "Item tooltips name every class and spec the item is best in slot for at level 60, in each "
+        .. "content tier: \"BiS: Fury Warrior (MC)\". Pre-raid is dungeons, quests, crafting, vendors and "
+        .. "world drops (WoW: Forever's new ones too); MC and BWL add that raid's loot. Worked out from "
+        .. "GearGuide's own stat weights and item sources, not from a community list.")
+    section("Creature tooltips", "the gear a creature drops", "creatureTips")
+    local tipDrops = function() return GearGuideDB.tipDrops end
+    panel.creatureTips = check("Show gear drops on creature tooltips",
+        function() return GearGuideDB.creatureTips end,
+        function(on) GearGuideDB.creatureTips = on and true or false end,
+        "Mouse over a creature to see the gear it drops, with the drop chance and the score gain over what "
+        .. "you have equipped.")
+    panel.tipShow = dropdown("Which drops", ns.TIP_DROP_SHOW,
+        function() return tipDrops().show end,
+        function(v) tipDrops().show = v end,
+        "Upgrades and favorites: the items the Recommended list picks for you. Gear your class can use: "
+        .. "every drop you could wear. All gear: everything. Favorites always show.")
+    panel.tipQuality = dropdown("Lowest quality", QUALITY_ITEMS,
+        function() return tonumber(tipDrops().minQuality) or 2 end,
+        function(v) tipDrops().minQuality = v end,
+        "Drops below this quality are left off creature tooltips.")
+    panel.tipBracket = dropdown("Item level bracket", ns.TIP_DROP_BRACKETS,
+        function() return tipDrops().bracket end,
+        function(v) tipDrops().bracket = v end,
+        "Only drops whose required level is in this bracket. Your recommendation range: the levels below and "
+        .. "above yours set on the Recommendations tab.")
+    panel.tipWorld = check("Include BoE world drops",
+        function() return tipDrops().world ~= false end,
+        function(on) tipDrops().world = on and true or false end,
+        "Bind-on-equip gear that any creature of the right level can drop, usually at well under 1%. "
+        .. "Listed after the creature's own loot.")
+    finishPage()
+
+    ---------------------------------------------------------------------------
+    -- Page 5: Loot
+    ---------------------------------------------------------------------------
+    pg = newPage("loot", "Loot")
+
+    section("Loot rolls", "group loot", "lootRolls")
+    panel.lootRolls = check("Loot roll help",
+        function() return GearGuideDB.lootRollHelp ~= false end,
+        function(on) GearGuideDB.lootRollHelp = on and true or false end,
+        "On group loot rolls, a panel on top of the roll window shows what the item is worth to you and to "
+        .. "each party member it's an upgrade for (also printed in chat). Party members' gear is read with the game's Inspect when they're near you, so they "
+        .. "don't need GearGuide.")
+    do
+        local rollPreview = Skin:Button(pg.body, "Preview")
+        rollPreview:SetPoint("LEFT", panel.lootRolls, "RIGHT", 12, 0)
+        rollPreview:SetScript("OnClick", function() ns:PreviewLootRoll() end)
+        tooltip(rollPreview, "Preview", "Shows a sample loot roll with GearGuide's window on it: sample party "
+            .. "members pick over a few seconds, and the Need, Greed and Pass buttons pick for you. Nothing is "
+            .. "rolled. Drag it to see other spots; it closes after 30 seconds. Also /gg rollpreview.")
+    end
+    section("New gear", "level ups and new drop locations")
+    panel.levelUpGear = check("Upgrades on level up",
+        function() return GearGuideDB.levelUpGear ~= false end,
+        function(on) GearGuideDB.levelUpGear = on and true or false end,
+        "When you level up, lists the gear in your bags and bank that you can wear now and that beats what "
+        .. "you have on. The bank is remembered each time you open it.")
+    panel.announceDrops = check("Announce new drop locations",
+        function() return GearGuideDB.announceDrops ~= false end,
+        function(on) GearGuideDB.announceDrops = on and true or false end,
+        "When you loot gear from a creature that isn't listed as a source for it yet, shows "
+        .. "\"New drop location discovered for [item]\" on screen and in chat.")
+
+    section("Gear Acquired pop-up", "when you get recommended or favorite gear", "toast")
+    local toast = function() return GearGuideDB.toast end
+    panel.toastShown = check("Show the pop-up",
+        function() return toast().shown ~= false end,
+        function(on) toast().shown = on end,
+        "Pops up when an item GearGuide currently recommends for you, or one you favorited, lands in your bags. "
+        .. "Left-click it to open the item, right-click to dismiss.")
+    panel.toastLocked = check("Lock position and size",
+        function() return toast().locked end,
+        function(on) toast().locked = on; ns:ApplyToastLayout() end,
+        "Unlocked: drag the pop-up to move it, drag its bottom-right corner to make it wider or narrower.")
+    panel.toastScale = stepper("Scale", function() return tonumber(toast().scale) or 1 end,
+        function(v) toast().scale = math.floor(v * 100 + 0.5) / 100; ns:ApplyToastLayout() end,
+        0.6, 1.6, 0.05, pct)
+    local preview = Skin:Button(pg.body, "Show preview")
+    place(preview, INDENT)
+    preview:SetScript("OnClick", function() ns:PreviewGearToast() end)
+    tooltip(preview, "Show preview", "Shows a sample pop-up that stays until you click it, so you can place "
+        .. "and size it (unlock first).")
+    local resetPos = Skin:Button(pg.body, "Reset position")
+    resetPos:SetPoint("LEFT", preview, "RIGHT", Skin.GAP, 0)
+    resetPos:SetScript("OnClick", function()
+        toast().point, toast().w, toast().scale = nil, 300, 1
+        ns:ApplyToastLayout(); panel:Refresh()
+    end)
+    finishPage()
+
+    ---------------------------------------------------------------------------
+    -- Page 6: Mini Tracker
+    ---------------------------------------------------------------------------
+    pg = newPage("mini", "Mini Tracker")
 
     section("Mini tracker", "/gg mini", "mini")
     panel.miniShown = check("Show the mini tracker",
@@ -602,36 +674,10 @@ function ns:CreateSettingsPanel(parent)
     panel.opacity = stepper("Background opacity", function() return tonumber(mini().opacity) or 1 end,
         function(v) ns:SetMiniOpacity(v) end, 0, 1, 0.05, pct,
         "Only the background fades; text and icons stay fully visible. Also: /gg mini opacity 0-100")
-
-    section("Gear Acquired pop-up", "when you get recommended or favorite gear", "toast")
-    local toast = function() return GearGuideDB.toast end
-    panel.toastShown = check("Show the pop-up",
-        function() return toast().shown ~= false end,
-        function(on) toast().shown = on end,
-        "Pops up when an item GearGuide currently recommends for you, or one you favorited, lands in your bags. "
-        .. "Left-click it to open the item, right-click to dismiss.")
-    panel.toastLocked = check("Lock position and size",
-        function() return toast().locked end,
-        function(on) toast().locked = on; ns:ApplyToastLayout() end,
-        "Unlocked: drag the pop-up to move it, drag its bottom-right corner to make it wider or narrower.")
-    panel.toastScale = stepper("Scale", function() return tonumber(toast().scale) or 1 end,
-        function(v) toast().scale = math.floor(v * 100 + 0.5) / 100; ns:ApplyToastLayout() end,
-        0.6, 1.6, 0.05, pct)
-    local preview = Skin:Button(pg.body, "Show preview")
-    place(preview, INDENT)
-    preview:SetScript("OnClick", function() ns:PreviewGearToast() end)
-    tooltip(preview, "Show preview", "Shows a sample pop-up that stays until you click it, so you can place "
-        .. "and size it (unlock first).")
-    local resetPos = Skin:Button(pg.body, "Reset position")
-    resetPos:SetPoint("LEFT", preview, "RIGHT", Skin.GAP, 0)
-    resetPos:SetScript("OnClick", function()
-        toast().point, toast().w, toast().scale = nil, 300, 1
-        ns:ApplyToastLayout(); panel:Refresh()
-    end)
     finishPage()
 
     ---------------------------------------------------------------------------
-    -- Page 3: Custom stat weights
+    -- Page 7: Custom stat weights
     ---------------------------------------------------------------------------
     pg = newPage("weights", "Stat Weights")
 
@@ -757,7 +803,9 @@ function ns:CreateSettingsPanel(parent)
     end
 
     -- Shows one sub tab (remembered for next time).
+    local OLD_PAGES = { tracker = "mini" }  -- (0.19 and earlier)
     function panel:ShowPage(key)
+        key = OLD_PAGES[key] or key
         if not pages[key] then key = order[1] end
         current = key
         for k, p in pairs(pages) do
@@ -776,6 +824,7 @@ function ns:CreateSettingsPanel(parent)
         page.scrollTo(page.sectionY[key] - 4)
     end
 
+    panel:LayoutTabs()
     panel:ShowPage(GearGuideDB and GearGuideDB.settingsPage)
     panel:HookScript("OnShow", function() panel:Refresh() end)
     return panel

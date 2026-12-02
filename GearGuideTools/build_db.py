@@ -32,8 +32,9 @@ JUNK_NAMES = {"", "?", "Unknown", "Container"}  # learned before the client knew
 
 def real_source(s) -> bool:
     return isinstance(s, dict) and isinstance(s.get("n"), str) and s["n"].strip() not in JUNK_NAMES
-# Items in the client's table that players never get: NPC weapons, test, placeholder and retired items.
-EXCLUDE_NAME = re.compile(r"^Monster - |^zz|^OLD|(?i:\btest(?:ing)?\b|qatest)|DELETE ME|Deprecated|DEPRECATED|\[PH\]|\(OLD\)|\bOLD\b|UNUSED|Unused|\bQA\b|DEBUG")
+# Items in the client's table that players never get: NPC weapons, test, placeholder and retired items
+# ("90 Epic Rogue Spaulders": Blizzard's level-tier stand-ins).
+EXCLUDE_NAME = re.compile(r"^Monster - |^zz|^OLD|^\d+ (?:Epic|Green|Rare|Blue) |(?i:\btest(?:ing)?\b|qatest)|DELETE ME|Deprecated|DEPRECATED|\[PH\]|\(OLD\)|\bOLD\b|UNUSED|Unused|\bQA\b|DEBUG")
 KEEP_FIELDS = ("n", "q", "il", "rl", "eq", "c", "sc", "st", "cls", "u", "r", "x", "set")  # r = random enchantment, x = mount/toy/recipe, set = item set ID
 
 

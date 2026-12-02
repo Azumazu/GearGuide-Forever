@@ -246,14 +246,23 @@ end
 -- border style): what the item is worth to you and to each party member, and who picked Need,
 -- Greed, Disenchant or Pass (the game's own roll icons). Kept in our own table: writing fields
 -- onto Blizzard's frames can taint them. Parented to the roll frame, so it hides with it.
--- One panel per roll ([rollID] = panel), parented to UIParent and anchored on top of the roll
--- frame: when the game hides its roll frame (you picked), the panel stays where it was until the
--- roll is over, shows the winner, then goes (RESULT_SECONDS later). Panels are reused.
+-- One window at a time: several rolls at once wait in a queue (rollQueue, in roll order) and each
+-- gets its turn when the one before it is done, so nothing overlaps. The window sits on top of the
+-- topmost roll frame on screen (nothing covers it); with no roll frame up (you picked) it stays
+-- where it was until its roll is over, shows the winner for RESULT_SECONDS, then the next one
+-- comes. A roll's result countdown starts when it's on screen, so a queued result isn't skipped.
+-- Panels are parented to UIParent and reused.
 local rollPanels = {}
 Party.rollPanels = rollPanels  -- (tests)
 local panelPool = {}
 local hookedFrames = setmetatable({}, { __mode = "k" })
-local RESULT_SECONDS, MAX_DETACHED = 8, 300
+local RESULT_SECONDS = 8
+local activeRoll       -- the roll whose window is on screen
+local rollQueue = {}   -- rolls waiting for their turn, oldest first
+Party.rollQueue = rollQueue  -- (tests)
+function Party.ActiveRoll() return activeRoll end
+local lastSpot         -- { left, bottom, width } of the last window, for a window with no roll frame to sit on
+local showRollPanel
 local WON = "|TInterface\\RaidFrame\\ReadyCheck-Ready:0|t "
 
 -- [rollID] = { item = "item:...", a = assessment, choices = { [name] = "need"|"greed"|"disenchant"|"pass" },
@@ -262,6 +271,7 @@ local rolls = {}
 Party.rolls = rolls  -- (tests)
 
 local PANEL_W, HEADER_H, ROW_H, PAD, ICON, MAX_ROWS = 200, 20, 16, 7, 14, 4  -- a party: you + 4
+local FREE_W = 280  -- with no roll frame to take the width from
 
 Party.CHOICE_ICONS = {
     need = "Interface\\Buttons\\UI-GroupLoot-Dice-Up",
@@ -391,17 +401,18 @@ local function newRollPanel()
     p.winName = Skin:StrongText(p, 14, "text")
     p.winName:SetPoint("TOP", p.winMark, "BOTTOM", 0, -6)
     p.winName:SetJustifyH("CENTER")
+    p.winItem = Skin:StrongText(p, 12, "text")  -- the item, under someone else's name
+    p.winItem:SetPoint("TOP", p.winName, "BOTTOM", 0, -3)
+    p.winItem:SetJustifyH("CENTER")
     p.winSub = Skin:Text(p, Skin.SIZE.small, "textDim")
-    p.winSub:SetPoint("TOP", p.winName, "BOTTOM", 0, -3)
     p.winSub:SetJustifyH("CENTER")
     return p
 end
 
 local KIND_LABEL = { need = "Need", greed = "Greed", disenchant = "Disenchant", pass = "Pass" }
 
--- The roll is over and someone won: the rows give way to WINNER! and their name. Returns the height.
-local KIND_RANK = { need = 1, greed = 2, disenchant = 3, pass = 4 }
-local rollLines
+-- The roll is over and someone won: the rows give way to WINNER! (or YOU WON!), the name (or the
+-- item) and the winning pick and roll, nothing else. Returns the height.
 
 local function showWinner(p, r)
     local me = short(UnitName("player"))
@@ -420,7 +431,11 @@ local function showWinner(p, r)
     else
         local name = r.winnerName or r.winner
         p.winName:SetText((class and ns:ClassColorHex(class) or "|cffffffff") .. name .. "|r")
+        p.winItem:SetText(r.link or ("[" .. (r.name or "?") .. "]"))
     end
+    p.winItem:SetShown(not mine)  -- YOU WON!: the item is already the line under it
+    p.winSub:ClearAllPoints()
+    p.winSub:SetPoint("TOP", mine and p.winName or p.winItem, "BOTTOM", 0, -3)
     local sub = {}
     local kind = r.choices[r.winner]
     local roll = r.winnerRoll or r.rolled[r.winner]  -- the history's winner may come without it
@@ -431,75 +446,99 @@ local function showWinner(p, r)
     p.winMark:SetShown(not mine)
     p.youWonMark:SetShown(mine)
     p.winName:Show()
-    local height = HEADER_H + 10 + (p.winMark:GetHeight() or 18) + 6 + 16 + (#sub > 0 and 15 or 0)
-    -- Under it, everyone's roll: the winner first, then Need before Greed, highest roll first.
-    local list = {}
-    for _, l in ipairs(rollLines(r)) do if l[4] then list[#list + 1] = l end end
-    table.sort(list, function(a, b)
-        if a.won ~= b.won then return a.won end
-        local ka, kb = KIND_RANK[a[3] or ""] or 9, KIND_RANK[b[3] or ""] or 9
-        if ka ~= kb then return ka < kb end
-        return a[4] > b[4]
-    end)
-    local shown = math.min(#list, #p.rows)
-    placeRows(p, -height - 4)
-    for i, row in ipairs(p.rows) do
-        fillRow(row, i <= shown and { list[i][1], "", list[i][3], list[i][4] } or nil)
-    end
-    if shown > 0 then height = height + 4 + shown * ROW_H end
+    local height = HEADER_H + 10 + (p.winMark:GetHeight() or 18) + 6 + 16 + (mine and 0 or 16) + (#sub > 0 and 15 or 0)
+    for _, row in ipairs(p.rows) do fillRow(row, nil) end  -- just the result: no list under it
     return height + PAD + 2
 end
 
--- On top of the roll frame, as wide as it is (at least PANEL_W, centered). Several rolls stack on
--- top of each other: the next roll's window (same level as this one) draws over this panel, so its
--- Need/Greed buttons stay clickable.
-local function placeRollPanel(p, f)
-    p:SetFrameStrata(f:GetFrameStrata())
-    p:SetFrameLevel(math.max((f:GetFrameLevel() or 1) - 1, 0))
+-- Roll frames showing or hiding move the window (onto the new topmost frame, or it stays put).
+local function hookRollFrame(f)
+    if hookedFrames[f] or not f.HookScript then return end
+    hookedFrames[f] = true
+    local function moved() if activeRoll and rollPanels[activeRoll] then showRollPanel(activeRoll) end end
+    f:HookScript("OnShow", moved)
+    f:HookScript("OnHide", moved)
+end
+
+-- The roll frames on screen: the game's (and the preview's stand-in); the topmost one.
+local function topRollFrame()
+    local best, bestTop
+    local function consider(f)
+        if not f then return end
+        hookRollFrame(f)
+        if f:IsShown() then
+            local top = f:GetTop()
+            if top and (not bestTop or top > bestTop) then best, bestTop = f, top end
+        end
+    end
+    for i = 1, (NUM_GROUP_LOOT_FRAMES or 4) do consider(_G["GroupLootFrame" .. i]) end
+    consider(previewFrame)
+    return best
+end
+
+-- Is this roll's own roll frame still up (you haven't picked)?
+local function ownFrameShown(rollID)
+    local f = rollFrame(rollID)
+    return f ~= nil and f:IsShown() and true or false
+end
+
+-- On top of the topmost roll frame, as wide as it is (at least PANEL_W, centered); with none on
+-- screen, where the window last was (it doesn't jump when you pick).
+local function placeRollPanel(p)
+    local f = topRollFrame()
+    if f then
+        if p.anchor ~= f then
+            p:SetFrameStrata(f:GetFrameStrata())
+            p:SetFrameLevel(math.max((f:GetFrameLevel() or 1) - 1, 0))
+            p:ClearAllPoints()
+            p:SetWidth(math.max(f:GetWidth() or 0, PANEL_W))
+            p:SetPoint("BOTTOM", f, "TOP", 0, 2)
+            p.anchor = f
+        end
+        return
+    end
+    if p.anchor == UIParent then return end
+    local left, bottom = p:GetLeft(), p:GetBottom()  -- where it is now, if it was on a roll frame
+    if p.anchor and left then lastSpot = { left, bottom, p:GetWidth() } end
     p:ClearAllPoints()
-    p:SetWidth(math.max(f:GetWidth() or 0, PANEL_W))
-    p:SetPoint("BOTTOM", f, "TOP", 0, 2)
+    p:SetFrameStrata("HIGH")
+    -- As wide as a roll frame would be (the game's frames have their size even while hidden).
+    local rollW = GroupLootFrame1 and GroupLootFrame1:GetWidth() or 0
+    p:SetWidth(lastSpot and lastSpot[3] or math.max(rollW, FREE_W))
+    if lastSpot then
+        p:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", lastSpot[1], lastSpot[2])
+    else
+        p:SetPoint("BOTTOM", UIParent, "BOTTOM", 0, 340)
+    end
+    p.anchor = UIParent
 end
 
 local function releasePanel(rollID)
     local p = rollPanels[rollID]
-    if not p then return end
-    p:Hide()
-    p:ClearAllPoints()
-    rollPanels[rollID] = nil
-    panelPool[#panelPool + 1] = p
-end
-
--- The roll frame went away (you picked) while the roll goes on: the panel stays where it is.
-local function detach(rollID)
-    local p, r = rollPanels[rollID], rolls[rollID]
-    if not p or not r or r.detached or not p:IsShown() then return end
-    local left, bottom = p:GetLeft(), p:GetBottom()
-    if not left then return end
-    p:ClearAllPoints()
-    p:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", left, bottom)
-    p:SetFrameStrata("HIGH")
-    r.detached = true
-    -- A roll that never reports its end still goes after a while.
-    C_Timer.After(MAX_DETACHED, function()
-        if rolls[rollID] == r then rolls[rollID] = nil; releasePanel(rollID) end
-    end)
-end
-
-local function hookRollFrame(f)
-    if hookedFrames[f] or not f.HookScript then return end
-    hookedFrames[f] = true
-    f:HookScript("OnHide", function(self)
-        for rollID, r in pairs(rolls) do
-            if r.frame == self and not r.over then detach(rollID) end
+    if p then
+        if p.anchor and p.anchor ~= UIParent and p:GetLeft() then lastSpot = { p:GetLeft(), p:GetBottom(), p:GetWidth() } end
+        p:Hide()
+        p:ClearAllPoints()
+        p.anchor = nil
+        rollPanels[rollID] = nil
+        panelPool[#panelPool + 1] = p
+    end
+    for i = #rollQueue, 1, -1 do
+        if rollQueue[i] == rollID then table.remove(rollQueue, i) end
+    end
+    if activeRoll == rollID then  -- its turn is over: the next roll in line
+        activeRoll = nil
+        while #rollQueue > 0 do
+            local nextID = table.remove(rollQueue, 1)
+            if rolls[nextID] then showRollPanel(nextID) break end
         end
-    end)
+    end
 end
 
 local function dim(text) return "|cff999999" .. text .. "|r" end
 
 -- Rows: you, then everyone in the party (upgrades first), each with their pick's icon beside the name.
-function rollLines(r)
+local function rollLines(r)
     local a, Skin, me = r.a, ns.Skin, short(ns.Plain(UnitName("player")))
     local lines = {}
     local mine
@@ -522,27 +561,40 @@ function rollLines(r)
     return lines
 end
 
-local function showRollPanel(rollID)
+function showRollPanel(rollID)
     local r = rolls[rollID]
     if not r then releasePanel(rollID) return end
+    if activeRoll and activeRoll ~= rollID and not rolls[activeRoll] then
+        releasePanel(activeRoll)  -- its roll went without its window: the next one in line
+    end
+    if activeRoll and activeRoll ~= rollID then
+        -- Another roll has the window: wait in line (its data keeps filling in meanwhile).
+        local queued = false
+        for _, id in ipairs(rollQueue) do if id == rollID then queued = true end end
+        if not queued then rollQueue[#rollQueue + 1] = rollID end
+        showRollPanel(activeRoll)  -- "N more rolls waiting", and onto the new roll frame
+        return
+    end
+    activeRoll = rollID
     local p = rollPanels[rollID]
     if not p then
-        local f = r.frame or rollFrame(rollID)
-        if not f then return end
-        r.frame = f
-        hookRollFrame(f)
         p = table.remove(panelPool) or newRollPanel()
         rollPanels[rollID] = p
-        placeRollPanel(p, f)  -- first: the notes wrap to the panel's width
-    elseif not r.detached and r.frame then
-        placeRollPanel(p, r.frame)
     end
+    placeRollPanel(p)  -- first: the notes wrap to the panel's width
+    -- The result shows for RESULT_SECONDS from when it's on screen (a queued result waits its turn).
+    if r.over and not r.releasing then
+        r.releasing = true
+        local function done() if rolls[rollID] == r then rolls[rollID] = nil; releasePanel(rollID) end end
+        if C_Timer and C_Timer.After then C_Timer.After(RESULT_SECONDS, done) else done() end
+    end
+    r.detached = not ownFrameShown(rollID)
     if r.over and r.winner then
         p:SetHeight(showWinner(p, r))
         p:Show()
         return
     end
-    p.winMark:Hide(); p.youWonMark:Hide(); p.winName:Hide(); p.winSub:Hide()
+    p.winMark:Hide(); p.youWonMark:Hide(); p.winName:Hide(); p.winItem:Hide(); p.winSub:Hide()
     local lines = rollLines(r)
     local shown = math.min(#lines, #p.rows)
     placeRows(p, -HEADER_H - 4)
@@ -560,8 +612,8 @@ local function showRollPanel(rollID)
     elseif r.detached then
         notes[#notes + 1] = "Waiting for the others to pick..."
     end
-    if r.a.unchecked > 0 and not r.over then
-        notes[#notes + 1] = "Not checked: out of inspect range so far."
+    if #rollQueue > 0 then
+        notes[#notes + 1] = #rollQueue == 1 and "1 more roll waiting." or (#rollQueue .. " more rolls waiting.")
     end
     local height = HEADER_H + 4 + shown * ROW_H + PAD
     if #notes > 0 then
@@ -583,12 +635,11 @@ end
 function Party.EndRoll(rollID)
     local r = rolls[rollID]
     if not r then return end
-    if r.over then showRollPanel(rollID) return end  -- news after the end (a late winner): redraw
-    r.over = true
-    showRollPanel(rollID)
-    local function done() if rolls[rollID] == r then rolls[rollID] = nil; releasePanel(rollID) end end
-    if C_Timer and C_Timer.After then C_Timer.After(RESULT_SECONDS, done) else done() end
+    r.over = true  -- (again for news after the end, like a late winner: a redraw)
+    showRollPanel(rollID)  -- on screen: its result countdown starts; queued: when its turn comes
 end
+
+Party.ShowRoll = function(rollID) showRollPanel(rollID) end  -- (dev queue test)
 
 ---------------------------------------------------------------------------
 -- Roll choices from the loot chat lines, read with the game's own message formats
@@ -978,6 +1029,8 @@ local function previewAssessment()
     return { me = 12.4, members = list, others = others, unchecked = 1, inParty = true, gear = true }
 end
 
+Party.SampleAssessment = previewAssessment  -- (dev queue test)
+
 function Party.Preview()
     Party.StopPreview()
     if not previewFrame then previewFrame = makePreviewFrame() end
@@ -1103,7 +1156,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2)
         -- Fires when YOU have rolled (WoW: Forever), not when the roll is over: the panel stays.
         -- The end comes from the loot history (a winner) or the roll's own timer (OnLootRoll).
         local r = rolls[arg1]
-        if r and r.frame and r.frame.IsShown and not r.frame:IsShown() then detach(arg1) end
+        if r and activeRoll == arg1 then showRollPanel(arg1) end  -- "Waiting for the others..."
     elseif event == "GROUP_ROSTER_UPDATE" then
         local keep = {}
         for _, u in ipairs(partyUnits()) do keep[UnitGUID(u) or ""] = true end
