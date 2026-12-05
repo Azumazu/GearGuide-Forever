@@ -293,21 +293,25 @@ end
 local function simDB()
     GearGuideCharDB.sim = GearGuideCharDB.sim or {}
     local db = GearGuideCharDB.sim
-    if not db.slots then db.slots = ns:EquippedLinks() end
+    if not db.slots then db.slots, db.live = ns:EquippedLinks(), true end
     return db
 end
 
+-- db.live: the set is just your worn gear (not edited, not a recommendation, not a loaded build),
+-- so it follows your gear: it's refreshed when the simulator opens and when you change gear.
 function ns:SimResetToEquipped()
-    simDB().slots = self:EquippedLinks()
+    simDB().slots, simDB().live = self:EquippedLinks(), true
+    simDB().active = nil  -- your gear now, not the build that was loaded
 end
 
 function ns:SimClear()
-    simDB().slots = {}
+    simDB().slots, simDB().live = {}, false
 end
 
 -- Puts `link` (nil: empties the slot) on, taking off what it can't be worn with.
 function ns:SimSetSlot(slot, link)
     local slots = simDB().slots
+    simDB().live = false
     slots[slot] = link
     if link and slot == 16 and equipLoc(link) == "INVTYPE_2HWEAPON" then slots[17] = nil end
     if link and slot == 17 and slots[16] and equipLoc(slots[16]) == "INVTYPE_2HWEAPON" then slots[16] = nil end
@@ -367,7 +371,7 @@ end
 function ns:SimLoadBuild(name)
     local b = findBuild(name)
     if not b then return false end
-    simDB().slots = copySlots(b.slots)
+    simDB().slots, simDB().live = copySlots(b.slots), false
     simDB().active = name
     return true
 end
@@ -395,7 +399,7 @@ end
 -- Puts `slots` ({ [slot] = item string }) into the simulator and saves them as a build. The set is
 -- in the simulator even when the build can't be saved (20 builds). Returns ok, name or message.
 local function loadAndSave(slots, name, replace)
-    simDB().slots = slots
+    simDB().slots, simDB().live = slots, false
     simDB().active = nil
     local ok, msg = ns:SimSaveBuild(replace and name or freeName(name))
     return ok, msg
@@ -443,14 +447,14 @@ end
 
 -- Another player's gear (Inspect) as a build: "Name's gear", replacing an older copy of it.
 function ns:SimSaveUnitGear(unit)
-    if not unit or not UnitExists or not UnitExists(unit) then return nil, "Nobody to load." end
+    if not unit or not UnitExists or not ns.Plain(UnitExists(unit)) then return nil, "Nobody to load." end
     local slots, n = {}, 0
     for _, slot in ipairs(ALL_SLOTS) do
-        local link = itemString(GetInventoryItemLink(unit, slot))
+        local link = itemString(ns.Plain(GetInventoryItemLink(unit, slot)))
         if link then slots[slot] = link; n = n + 1 end
     end
     if n == 0 then return nil, "Their gear isn't loaded yet: inspect them first, then try again." end
-    local who = (UnitName(unit)) or "Someone"
+    local who = ns.Plain((UnitName(unit))) or "Someone"
     return loadAndSave(slots, who .. "'s gear", true)
 end
 
@@ -460,6 +464,15 @@ function ns:SimActiveBuild()
     local b = db.active and findBuild(db.active)
     if not b then return nil, false end
     return b.name, not sameSlots(db.slots, b.slots)
+end
+
+-- Whether the set follows your worn gear: no saved build active, no recommendation, no edits.
+-- (Sets from before 0.20 have no flag: they follow when they still are the worn gear.)
+function ns:SimFollowsGear()
+    local db = simDB()
+    if self:SimActiveBuild() then return false end
+    if db.live == nil then db.live = sameSlots(db.slots, self:EquippedLinks()) end
+    return db.live
 end
 
 ---------------------------------------------------------------------------
@@ -487,6 +500,9 @@ local function placeOf(s)
     end
     return (zone and zone ~= "") and zone or "Elsewhere"
 end
+
+-- Shared with the Gear Browser's groups.
+ns.SourcePlace, ns.UNKNOWN_SOURCE_GROUP = placeOf, UNKNOWN_GROUP
 
 -- Short source line for a row (the zone is the group's header).
 function ns.ShopSourceText(s)
@@ -903,6 +919,7 @@ function ns:SimRecommend()
     end
 
     local slots = simDB().slots
+    simDB().live = false
     local changed = 0
     for _, slot in ipairs(ALL_SLOTS) do
         if slot ~= 4 and slot ~= 19 then
@@ -1559,6 +1576,7 @@ function ns:CreateSimulatorPanel(parent)
     saveBtn:SetPoint("RIGHT", delBtn, "LEFT", -4, 0)
 
     local NEW_BUILD, EXPORT_BUILD, IMPORT_BUILD, LINK_BUILD = "\001new", "\001export", "\001import", "\001link"
+    local EQUIP_BUILD = "\001equip"
     local buildSel = Skin:Dropdown(buildBar, 120, {
         getItems = function()
             local out = {}
@@ -1571,6 +1589,7 @@ function ns:CreateSimulatorPanel(parent)
                 out[#out + 1] = { value = n, text = n .. ((n == active and changed) and " *" or "") }
             end
             out[#out + 1] = { value = NEW_BUILD, text = Skin:Hex("accent") .. "New build...|r" }
+            out[#out + 1] = { value = EQUIP_BUILD, text = Skin:Hex("accent") .. "Equip this set|r" }
             out[#out + 1] = { value = LINK_BUILD, text = Skin:Hex("accent") .. "Link in chat|r" }
             out[#out + 1] = { value = EXPORT_BUILD, text = Skin:Hex("accent") .. "Share this set...|r" }
             out[#out + 1] = { value = IMPORT_BUILD, text = Skin:Hex("accent") .. "Import a build...|r" }
@@ -1579,6 +1598,9 @@ function ns:CreateSimulatorPanel(parent)
         getValue = function() return ns:SimActiveBuild() or "" end,
         onSelect = function(v)
             if v == NEW_BUILD then state.startNaming()
+            elseif v == EQUIP_BUILD then
+                local ok, msg = ns:EquipSet(ns:SimSlots())
+                if not ok then ns.Print(msg) end
             elseif v == LINK_BUILD then
                 local ok, msg = ns:LinkBuildInChat(ns:SimActiveBuild())
                 if not ok then ns.Print(msg) end
@@ -1589,7 +1611,8 @@ function ns:CreateSimulatorPanel(parent)
         prefix = "Build",
         maxVisible = 14,
         tooltip = { "Saved builds", "Pick a build to load it into the simulator, or \"New build...\" to save "
-            .. "this set under a name. A * means the set changed since it was saved. \"Link in chat\" puts a link "
+            .. "this set under a name. A * means the set changed since it was saved. \"Equip this set\" puts on "
+            .. "the set's pieces you carry in your bags (out of combat). \"Link in chat\" puts a link "
             .. "to this set in your chat box: other GearGuide users click it to get the set." },
     })
     buildSel:SetPoint("LEFT", buildBar, "LEFT", 0, 0)
@@ -1858,6 +1881,7 @@ function ns:CreateSimulatorPanel(parent)
     -- The item list is a scan of the whole database: only gear, level and bag changes redo it.
     -- Item info arriving (in bursts, from anything in the game) just redraws the visible rows.
     local pending, needPicker, needModel, needShop = false, false, false, false
+    local needGear = false
     local events = CreateFrame("Frame", nil, panel)
     local UNIT_EVENTS = { UNIT_STATS = true, UNIT_AURA = true, UNIT_ATTACK_POWER = true, UNIT_RESISTANCES = true }
     for _, e in ipairs({ "PLAYER_EQUIPMENT_CHANGED", "UNIT_STATS", "UNIT_AURA", "PLAYER_LEVEL_UP",
@@ -1876,6 +1900,7 @@ function ns:CreateSimulatorPanel(parent)
             needShop = true
         elseif not UNIT_EVENTS[event] then
             needPicker, needShop = true, true  -- gear, level, bags (stats and buffs: numbers only)
+            if event == "PLAYER_EQUIPMENT_CHANGED" then needGear = true end
         end
         if pending then return end
         pending = true
@@ -1884,6 +1909,11 @@ function ns:CreateSimulatorPanel(parent)
             local picker, model, shop = needPicker, needModel, needShop
             needPicker, needModel, needShop = false, false, false
             if not panel:IsVisible() then return end
+            if needGear and ns:SimFollowsGear() then  -- the set is your gear: follow the change
+                ns:SimResetToEquipped()
+                model = true
+            end
+            needGear = false
             safe("slots", updateSlots)
             safe("stats", updateStats)
             if model then safe("model", function() dressModel(true) end) end
@@ -1897,7 +1927,10 @@ function ns:CreateSimulatorPanel(parent)
         if C_Timer and C_Timer.After then C_Timer.After(0.2, run) else run() end
     end)
 
-    panel:SetScript("OnShow", function() panel:Refresh() end)
+    panel:SetScript("OnShow", function()
+        if ns:SimFollowsGear() then ns:SimResetToEquipped() end  -- your gear as it is now
+        panel:Refresh()
+    end)
     panel.state, panel.pickerList, panel.clearRow = state, list, clearRow  -- (tests)
     panel.minBox, panel.maxBox = minBox, maxBox
     panel.characterPane = holder  -- the window centers its watermark here on this tab

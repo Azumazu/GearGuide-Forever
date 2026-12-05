@@ -163,6 +163,7 @@ local function buildTiers(self)
                     rank = math.min(rank or 9, TIER_RANK[tier])
                 end
             end)
+            if set and self:IsPvPGear(id, item) then set, rank = nil, nil end  -- tiers are PvE content
             tierSets[id], tierRank[id] = set, rank
         end
     end
@@ -172,6 +173,14 @@ end
 function ns:ItemTiers(id)
     if not tierSets then buildTiers(self) end
     return tierSets[id]
+end
+
+-- Whether the item counts in a tier, earlier tiers included (a pre-raid piece is still worn in MC
+-- until MC loot beats it). Gear Browser "Content" filter.
+function ns:ItemInTierUpTo(id, tierKey)
+    if not tierSets then buildTiers(self) end
+    local rank = tierRank[id]
+    return rank ~= nil and TIER_RANK[tierKey] ~= nil and rank <= TIER_RANK[tierKey]
 end
 
 ---------------------------------------------------------------------------
@@ -314,7 +323,8 @@ function ns:BuildBis(sync)
         if coroutine.status(co) == "dead" then
             building = nil
             bisResult, builtGen = result, gen
-            if bisGen ~= gen then self:BuildBis() end  -- data changed meanwhile: once more
+            if bisGen ~= gen then self:BuildBis()  -- data changed meanwhile: once more
+            elseif self.RefreshUI then pcall(self.RefreshUI, self) end  -- the content tier filter uses it
         else
             C_Timer.After(0, step)
         end
@@ -359,6 +369,16 @@ function ns:BisFor(id)
         end
     end
     return out
+end
+
+-- Whether the item is best in slot for one spec in a tier. nil while the first build runs.
+function ns:IsBisFor(id, tierKey, class, specKey)
+    local bis = self:GetBis()
+    if not bis then return nil end
+    for _, ref in ipairs(bis[tierKey] and bis[tierKey][id] or {}) do
+        if ref.class == class and ref.key == specKey then return true end
+    end
+    return false
 end
 
 local MAX_SPECS = 6

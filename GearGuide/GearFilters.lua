@@ -3,8 +3,10 @@ local _, ns = ...
 ---------------------------------------------------------------------------
 -- Gear filters for recommendations (Settings > Recommendations) and the Gear Browser:
 --   PvE / PvP: PvP gear is honor rank gear (item.hr), battleground reputation gear (item.rp: the
---     Arathi Basin, Alterac Valley and Warsong Gulch factions) and gear whose every source is in a
---     battleground. Everything else is PvE.
+--     Arathi Basin, Alterac Valley and Warsong Gulch factions), gear whose every source is in a
+--     battleground, and gear sold for honor (WoW: Forever's own PvP vendors, e.g. the Premier Grand
+--     Marshal's weapons: Honor Points and Marks of Honor) that doesn't also drop or come from a
+--     quest. Everything else is PvE.
 --   Professions: crafted gear only from professions this character has (or none at all). An item
 --     that also drops, is sold or rewarded somewhere stays; only gear you could only craft goes.
 -- Professions are matched by skill line ID (Blacksmithing = 164...), the same in every language.
@@ -35,6 +37,17 @@ local function isBattleground(z)
     return bgNames[z] == true
 end
 
+-- A vendor price paid in honor: Honor Points, any "... Mark of Honor".
+local function costsHonor(p)
+    if type(p) ~= "table" then return false end
+    if p.honor then return true end
+    for _, cost in ipairs(p.c or {}) do
+        if type(cost.n) == "string" and cost.n:lower():find("honor", 1, true) then return true end
+    end
+    return false
+end
+ns.CostsHonor = costsHonor  -- (tests)
+
 local pvpCache = {}  -- [id] = true/false; cleared with the source indexes (new sources can change it)
 function ns:InvalidateGearKinds() wipe(pvpCache) end
 
@@ -47,12 +60,24 @@ function ns:IsPvPGear(id, item)
         if item.hr or (item.rp and ns.PVP_REPUTATIONS[item.rp[1]]) then
             pvp = true
         else
+            -- Every source in a battleground or at a vendor that wants honor for it (a vendor whose
+            -- price isn't known yet doesn't count against it: another one's price says enough).
             local sources = self:GetSources(id)
             if sources and #sources > 0 then
-                pvp = true
+                local honor, other = false, false
                 for _, s in ipairs(sources) do
-                    if not isBattleground(s.z) then pvp = false break end
+                    if s.t == "vendor" and not isBattleground(s.z) then
+                        if costsHonor(self:GetVendorPrice(id, s.n)) then honor = true end
+                    elseif not isBattleground(s.z) then
+                        other = true
+                        break
+                    end
                 end
+                local allBg = true
+                for _, s in ipairs(sources) do
+                    if not isBattleground(s.z) then allBg = false break end
+                end
+                pvp = allBg or (honor and not other)
             end
         end
     end

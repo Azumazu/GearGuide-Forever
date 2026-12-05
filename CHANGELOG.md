@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.20.0 (2026-12-05)
+
+### New
+
+- Upgrades for your other characters: item tooltips say which of your other characters (same realm and faction, the ones you can mail it to) the item is an upgrade for, and by how much: "Also an upgrade for: Bob +5.2". Each character's gear, spec and level are remembered when you play it. Settings > Tooltips turns it off and forgets characters you deleted.
+- Equip this set: Simulator > Build menu > "Equip this set" puts on the set's pieces you carry in your bags (out of combat). Rings and trinkets on the wrong side swap; items that bind when worn are left for you to put on; pieces you don't carry are listed.
+- Auction house prices: tooltips of tradeable items show the lowest buyout you've seen at the auction house on your realm and faction, and how long ago ("Auction house: 12g 50s (2 h ago)"). What the auction house shows you is saved as you search; the "GearGuide: scan prices" button above the auction house window reads every auction at once (the game allows that every 15 minutes). Settings > Tooltips turns it off.
+
+### Changes
+
+- Gear Browser: items are grouped by where they come from (a dungeon, raid, zone, crafting, PvP...), like the simulator's shopping list, with the items indented under their place. The group with the best item comes first. The "Group by source" checkbox turns it off.
+- Gear Browser: the content tier filter (Pre-raid, Molten Core, Blackwing Lair) lists the chosen spec's top 3 pieces per slot for that tier, scored as at level 60, best in slot ones first (marked BiS), instead of all of the tier's gear. A raid tier keeps earlier gear its loot doesn't beat.
+- Build Simulator: while the set is just your gear (no saved build loaded, no recommended build, no edits of yours), it follows your gear: opening the simulator or changing gear shows what you wear now. "Reset to equipped" goes back to that (and no build is active any more).
+
+### Fixes
+
+- Fixed: WoW: Forever's honor vendor gear (the Premier Grand Marshal's weapons and the like, sold for Honor Points and Marks of Honor) counted as PvE: it showed with "PvE only" and could be best in slot. Gear sold for honor is PvP gear now, and PvP gear is in no content tier.
+- Fixed: reporting a player could cause a Lua error ("attempt to compare local 'lineID' (a secret number value, while execution tainted by 'GearGuide')"). GearGuide no longer runs inside the chat windows: build links now come as a GearGuide line under the chat line ("Alice linked a build: [GearGuide build: Fury MC]", click to load; your own links get a "You linked a build" line you can click), and the sharing channel is kept off the chat windows without a chat filter.
+- Fixed: more places that could raise "secret value" errors in instances or combat. Creature and loot roll tooltips no longer re-show the game's tooltip from GearGuide (the game sizes it itself); party members' names, GUIDs and levels, item links on bag and loot buttons, and loot sources are read safely when the game hides them.
+
+### Database
+
+- Item sources refreshed from client build 70888: 14544 gear items. Vendor prices for 6 items.
+
 ## 0.19.1 (2026-12-02)
 
 ### Changes

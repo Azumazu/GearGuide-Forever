@@ -408,11 +408,13 @@ local function setRowDone(row, done)
 end
 
 local ITEM_INDENT = 18  -- Recommended tab: items sit indented under their slot / Favorites header
+local PLACE_INDENT = 14 -- Gear Browser: items under their place header (as in the simulator's shopping list)
 
 local function fillRow(row, d)
     row.kind = d.kind
     if row.SetBarIndent then
-        row:SetBarIndent((d.kind == "item" and state.tab == "recommended") and ITEM_INDENT or 0)
+        row:SetBarIndent((d.kind == "item" and state.tab == "recommended") and ITEM_INDENT
+            or (d.kind == "item" and d.grouped) and PLACE_INDENT or 0)
     end
     applyColumns(row, row:GetWidth())
     row.flash:SetAlpha(0)
@@ -441,6 +443,7 @@ local function fillRow(row, d)
         row.score:Show()
         row.mark:SetText(ns:CompletionMarkup(d.id, d.class))
         row.name:SetText((item.n or ("Item " .. d.id))
+            .. (d.bis and (" " .. ns.Skin:Hex("accent") .. "(BiS)|r") or "")
             .. (ns:IsIgnored(d.id) and (" " .. ns.Skin:Hex("textDim") .. "(ignored)|r") or ""))
         row.slot:SetText(ns.SlotLabel(item.eq))
         row.lvl:SetText(levelText(item))
@@ -457,6 +460,11 @@ local function fillRow(row, d)
             row:SetBarIcon(ns.Skin.STAR, { 0, 1, 0, 1 })
             row:SetBarQuality(nil, "accent")
             row.hLink:SetText(ns.Skin:Hex("textDim") .. string.format("%d chosen", d.count or 0) .. "|r")
+        elseif d.place then
+            -- Gear Browser: where the items under it come from
+            row:SetBarIcon(nil)
+            row:SetBarQuality(nil, "accent")
+            row.hLink:SetText(ns.Skin:Hex("textDim") .. string.format("%d item%s", d.count, d.count == 1 and "" or "s") .. "|r")
         elseif d.equippedLink then
             local eid = ns.LinkToId(d.equippedLink)
             row:SetBarIcon(eid and rowIcon(eid) or ns.QUESTION_ICON)
@@ -626,6 +634,73 @@ function ns.NameMatches(name, text)
     return (" of "):sub(1, #rest) == rest or rest:sub(1, 4) == " of "
 end
 
+-- Content tier: the spec's top TIER_PER_SLOT pieces per slot, its best in slot ones (marked) first.
+-- Scored as at level 60 (tier gear is level 60 gear), like the best in slot build; only gear that
+-- suits the spec (its stats, armor type and weapon types).
+local TIER_PER_SLOT = 3
+local function bestPerSlot(rows, tierKey, class, spec, weights, ctx)
+    if not ctx.custom then weights = ns:GetWeights(class, spec, 60) end  -- (your own weights stay)
+    local ctx60 = {}
+    for k, v in pairs(ctx) do ctx60[k] = v end
+    ctx60.level = 60
+    local bySlot, out = {}, {}
+    for _, r in ipairs(rows) do
+        local item = r.item
+        r.score = ns:Score(item, weights, ctx60)
+        local statsOk, armorOk = ns:IsSuitable(item, weights, ctx60, r.score)
+        local bis = ns:IsBisFor(r.id, tierKey, class, spec)
+        if bis or (r.score > 0 and statsOk and armorOk and ns.WeaponTypeAllowed(item, class, spec, 60)) then
+            r.bis = bis or nil
+            local g = ns.EQUIPLOC_GROUP[item.eq] or "?"
+            bySlot[g] = bySlot[g] or {}
+            table.insert(bySlot[g], r)
+        end
+    end
+    for _, list in pairs(bySlot) do
+        table.sort(list, function(a, b)
+            if (a.bis or false) ~= (b.bis or false) then return a.bis or false end
+            if a.score ~= b.score then return a.score > b.score end
+            return a.id < b.id
+        end)
+        for i, r in ipairs(list) do
+            if i <= TIER_PER_SLOT or r.bis then out[#out + 1] = r end
+        end
+    end
+    return out
+end
+
+-- Item rows -> a header per place with its items under it, in the rows' order. byName: places in
+-- alphabetical order (the Name sort). "Source not discovered yet" goes last.
+-- "Group by source" (Gear Browser checkbox, on by default, kept between sessions).
+function ns:BrowserGroups() return not (GearGuideDB and GearGuideDB.browseGroups == false) end
+
+local function groupByPlace(rows, byName)
+    local groups, byLabel = {}, {}
+    local unknown = ns.UNKNOWN_SOURCE_GROUP or "Source not discovered yet"
+    for _, r in ipairs(rows) do
+        local s = ns:GetSources(r.id)[1]
+        local label = (s and ns.SourcePlace) and ns.SourcePlace(s) or unknown
+        local g = byLabel[label]
+        if not g then
+            g = { label = label, items = {}, order = #groups + 1 }
+            byLabel[label] = g
+            groups[#groups + 1] = g
+        end
+        g.items[#g.items + 1] = r
+    end
+    table.sort(groups, function(a, b)
+        if (a.label == unknown) ~= (b.label == unknown) then return b.label == unknown end
+        if byName then return a.label < b.label end
+        return a.order < b.order
+    end)
+    local out = {}
+    for _, g in ipairs(groups) do
+        out[#out + 1] = { kind = "header", place = true, label = g.label, count = #g.items }
+        for _, r in ipairs(g.items) do r.grouped = true; out[#out + 1] = r end
+    end
+    return out
+end
+
 local function buildBrowserRows()
     local f = state.filter
     local spec = browseSpec()
@@ -652,8 +727,12 @@ local function buildBrowserRows()
     if inInstance then minL, maxL = nil, nil end
     -- Content tier: level 60 gear, so the tier sets the levels (pre-raid: level 50+; raids: all their loot).
     local tierKey = f.tier ~= 0 and f.tier or nil
-    local tierMin = tierKey == "PRE" and ns.BIS_MIN_LEVEL or nil
+    local tierMin = tierKey and ns.BIS_MIN_LEVEL or nil
     if tierKey then minL, maxL = nil, nil end
+    -- ...and the spec's best gear of that tier: its best in slot pieces and the next best ones in
+    -- each slot (earlier tiers' gear included, as it's worn until the raid's beats it).
+    local bisClass = f.class or ns:GetPlayerClass()
+    local usableLevel = tierKey and 60 or level  -- tier gear is level 60 gear
 
     local rows = {}
     for _, id in ipairs(ids) do
@@ -661,18 +740,20 @@ local function buildBrowserRows()
         local group = item and ns.EQUIPLOC_GROUP[item.eq]
         if group and (not groupKey or group == groupKey) and (item.q or 1) >= minQ
             and (not inInstance or inInstance[id]) and ns:ShowsItem(id)
-            and (not tierKey or (ns:ItemTiers(id) or {})[tierKey])
+            and (not tierKey or ns:ItemInTierUpTo(id, tierKey))
             and (f.kind == "both" or ns:PassesGearKind(id, item, f.kind)) then
             local eff = ns.EffectiveLevel(item)
             if (not minL or eff >= minL) and (not maxL or eff <= maxL) and (not tierMin or eff >= tierMin)
                 and (text == "" or ns.NameMatches(item.n, text))
-                and (not f.usable or ns:IsUsable(item, f.class, level))
+                and (not f.usable or ns:IsUsable(item, f.class, usableLevel))
                 and (not f.hideDone or ns:GetCompletion(id, f.class) ~= "done") then
                 rows[#rows + 1] = { kind = "item", id = id, item = item,
                     score = ns:Score(item, weights, ctx), class = f.class, spec = spec, zone = zone }
             end
         end
     end
+
+    if tierKey then rows = bestPerSlot(rows, tierKey, bisClass, spec, weights, ctx) end
 
     -- Additional drops (mounts, toys, recipes; each its own toggle): the name search and the dungeon or
     -- zone filter apply; class, slot, level and quality don't (they aren't gear). Listed after
@@ -712,6 +793,10 @@ local function buildBrowserRows()
     end
 
     W.count:SetText(string.format("%d item%s", #rows, #rows == 1 and "" or "s"))
+    -- Grouped by where each item comes from (its best source), like the simulator's shopping list.
+    -- The group of the first item in the chosen order comes first; one dungeon or zone picked is
+    -- one place already.
+    if #rows > 0 and not inInstance and ns:BrowserGroups() then rows = groupByPlace(rows, f.sort == 3) end
     if #rows == 0 then
         emptyDatabaseNote(rows)
         if #rows == 0 and f.favOnly and #ids == 0 then
@@ -1178,6 +1263,7 @@ local function syncBrowserControls()
     W.usableCb:SetChecked(f.usable)
     W.hideCb:SetChecked(f.hideDone)
     W.favCb:SetChecked(f.favOnly)
+    W.groupCb:SetChecked(ns:BrowserGroups())
 end
 
 local function createBrowseBar(parent)
@@ -1321,10 +1407,12 @@ local function createBrowseBar(parent)
             state.syncLevelGroup()
             filterChanged()
         end,
-        tooltip = { "Content tier", "Level 60 gear by where it comes from. Pre-raid: dungeons, quests, crafting, "
-            .. "vendors and world drops, WoW: Forever's new dungeons and zones too (level 50 and up). Molten "
-            .. "Core and Blackwing Lair: that raid's loot, plus quest, vendor and crafted gear that needs the "
-            .. "raid. Item tooltips name the specs each item is best in slot for, per tier." },
+        tooltip = { "Content tier", "The chosen spec's top 3 pieces per slot for a stage of level 60, its best in "
+            .. "slot ones (marked BiS) first. Pre-raid: "
+            .. "dungeons, quests, crafting, vendors and world drops, WoW: Forever's new dungeons and zones too "
+            .. "(level 50 and up). Molten Core and Blackwing Lair: that raid's loot, plus quest, vendor and "
+            .. "crafted gear that needs the raid; a pre-raid piece the raid doesn't beat stays in. Item "
+            .. "tooltips name the specs each item is best in slot for, per tier." },
     })
 
     -- PvE / PvP gear (GearFilters.lua).
@@ -1411,6 +1499,8 @@ local function createBrowseBar(parent)
     W.hideCb.onToggle = function(_, checked) f.hideDone = checked; filterChanged() end
     W.favCb = Skin:Checkbox(bar, "Favorites only")
     W.favCb.onToggle = function(_, checked) f.favOnly = checked; filterChanged() end
+    W.groupCb = Skin:Checkbox(bar, "Group by source")
+    W.groupCb.onToggle = function(_, checked) GearGuideDB.browseGroups = checked; filterChanged() end
 
     -- Additional drops: mounts and toys, each its own toggle (off by default).
     W.extrasBtn = Skin:MenuButton(bar, "Additional drops", Skin.CONTROL_H, {
@@ -1440,7 +1530,7 @@ local function createBrowseBar(parent)
         { f = W.classSel }, { f = W.specSel }, { f = W.slotSel }, { f = W.instSel }, { f = W.zoneSel },
         { f = W.tierSel }, { f = W.kindSel }, { f = lvl },
         { f = W.qualitySel }, { f = W.sortSel },
-        { f = W.usableCb }, { f = W.hideCb }, { f = W.favCb }, { f = W.extrasBtn },
+        { f = W.usableCb }, { f = W.hideCb }, { f = W.favCb }, { f = W.groupCb }, { f = W.extrasBtn },
         { f = W.count, yo = 6, width = function() return 80 end },
     }
     bar:SetScript("OnSizeChanged", layoutBrowseBar)
@@ -2008,8 +2098,9 @@ local function revealInBrowser(id, item)
     if f.slot > 0 and ns.SLOT_GROUPS[f.slot].key ~= key then f.slot = 0 end
     if f.instance ~= 0 and not (ns:InstanceItems(f.instance) or {})[id] then f.instance = 0 end
     if f.zone ~= 0 and not (ns:ZoneItems(f.zone) or {})[id] then f.zone = 0 end
-    if f.tier ~= 0 and not ((ns:ItemTiers(id) or {})[f.tier]
-        and (f.tier ~= "PRE" or ns.EffectiveLevel(item) >= ns.BIS_MIN_LEVEL)) then f.tier = 0 end
+    -- A content tier lists only the spec's top pieces: keep it for its best in slot ones only.
+    if f.tier ~= 0 and not ns:IsBisFor(id, f.tier, f.class or pclass, browseSpec()) then f.tier = 0 end
+    if f.tier ~= 0 then level = 60 end  -- tier gear is level 60 gear (Usable only checks that)
     if not ns:PassesGearKind(id, item, f.kind) then f.kind = "both" end
     local eff = ns.EffectiveLevel(item)
     if f.minL and eff < f.minL then f.minL = eff end

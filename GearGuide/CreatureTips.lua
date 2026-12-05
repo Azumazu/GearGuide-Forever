@@ -254,7 +254,10 @@ local function tipCreature(tip, data)
 end
 
 local addList  -- (below)
-local function addDrops(tip, data)
+-- resize: old clients only (OnTooltipSetUnit comes after the tooltip sized itself). Post-calls run
+-- before the game shows and sizes the tooltip, so they never call tip:Show(): that would run the
+-- unit tooltip's own code (health bar...) from GearGuide, and its secret values then raise errors.
+local function addDrops(tip, data, resize)
     if not (GearGuideDB and GearGuideDB.creatureTips) or not tip.GetUnit then return end
     local name = tipCreature(tip, data)
     if not name then return end
@@ -262,7 +265,7 @@ local function addDrops(tip, data)
     if #drops == 0 and #wares == 0 then return end
     if #drops > 0 then addList(tip, drops) end
     if #wares > 0 then addList(tip, wares, "GearGuide - sells") end
-    tip:Show()  -- resize for the added lines
+    if resize then tip:Show() end
 end
 
 function addList(tip, drops, fixedTitle)
@@ -314,7 +317,6 @@ function addList(tip, drops, fixedTitle)
     if #drops > MAX_LINES then
         tip:AddLine(string.format("  +%d more", #drops - MAX_LINES), 0.5, 0.5, 0.5)
     end
-    tip:Show()  -- resize for the added lines
 end
 
 function ns:EnableCreatureTips()
@@ -327,6 +329,6 @@ function ns:EnableCreatureTips()
             if tip == GameTooltip then pcall(addDrops, tip, data) end
         end)
     elseif GameTooltip.HookScript then
-        GameTooltip:HookScript("OnTooltipSetUnit", function(tip) pcall(addDrops, tip) end)
+        GameTooltip:HookScript("OnTooltipSetUnit", function(tip) pcall(addDrops, tip, nil, true) end)
     end
 end

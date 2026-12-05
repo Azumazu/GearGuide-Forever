@@ -309,7 +309,7 @@ function ns:CreateSettingsPanel(parent)
     local function dropdown(text, items, get, set, tip)
         local row = label(text, tip)
         local dd = Skin:Dropdown(pg.body, 160, {
-            getItems = function() return items end,
+            getItems = function() return type(items) == "function" and items() or items end,  -- a list, or a function for one that changes
             getValue = get,
             onSelect = function(v) set(v); panel:Refresh() end,
         })
@@ -551,6 +551,44 @@ function ns:CreateSettingsPanel(parent)
         .. "content tier: \"BiS: Fury Warrior (MC)\". Pre-raid is dungeons, quests, crafting, vendors and "
         .. "world drops (WoW: Forever's new ones too); MC and BWL add that raid's loot. Worked out from "
         .. "GearGuide's own stat weights and item sources, not from a community list.")
+    panel.tipAlts = check("Upgrades for my other characters",
+        function() return GearGuideDB.tipAlts ~= false end,
+        function(on) GearGuideDB.tipAlts = on and true or false end,
+        "Item tooltips say which of your other characters the item is an upgrade for, and by how much: "
+        .. "\"Also an upgrade for: Bob +5.2\". Characters on this realm and faction (the ones you can mail "
+        .. "it to), with the gear, spec and level they had when you last played them.")
+    panel.tipAH = check("Auction house prices",
+        function() return GearGuideDB.tipAH ~= false end,
+        function(on) GearGuideDB.tipAH = on and true or false end,
+        "Tooltips of tradeable items show the lowest buyout you've seen at the auction house on this realm, "
+        .. "and how long ago: \"Auction house: 12g 50s (2 h ago)\". What the auction house shows you is "
+        .. "saved; the \"GearGuide: scan prices\" button above it reads every auction at once.")
+    do  -- Forget a character (deleted, or not played any more)
+        local FORGET_ALL = "\001all"
+        local function items()
+            local list = ns:AltList(true)
+            local out = { { value = "", text = #list == 1 and "1 other character" or (#list .. " other characters") } }
+            for _, a in ipairs(list) do
+                out[#out + 1] = { value = a.key, text = "Forget " .. ((a.class and ns:ClassColorHex(a.class)) or "")
+                    .. a.name .. "|r (" .. tostring(a.level or "?") .. ")" }
+            end
+            if #list > 1 then out[#out + 1] = { value = FORGET_ALL, text = "Forget them all" } end
+            return out
+        end
+        panel.forgetAlt = dropdown("Remembered characters", items,
+            function() return "" end,
+            function(v)
+                if v == FORGET_ALL then
+                    for _, a in ipairs(ns:AltList(true)) do ns:ForgetAlt(a.key) end
+                    ns.Print("GearGuide forgot your other characters (each is remembered again when you log it in).")
+                elseif v and v ~= "" then
+                    ns:ForgetAlt(v)
+                    ns.Print("GearGuide forgot " .. v .. ".")
+                end
+            end,
+            "Pick a character to forget it (a deleted one, say). Each character is remembered again the next "
+            .. "time you log it in.")
+    end
     section("Creature tooltips", "the gear a creature drops", "creatureTips")
     local tipDrops = function() return GearGuideDB.tipDrops end
     panel.creatureTips = check("Show gear drops on creature tooltips",

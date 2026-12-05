@@ -183,7 +183,8 @@ local function lootSource(slot)
             return nil, nil, true
         end
         -- The client didn't say (or hid it: dungeons can hide unit data): don't guess a creature.
-        return nil, nil, GetLootSourceInfo(slot) ~= nil
+        local raw = GetLootSourceInfo(slot)  -- a secret one is there too, just unreadable
+        return nil, nil, (issecretvalue and issecretvalue(raw)) or raw ~= nil
     end
     -- Clients without GetLootSourceInfo: the dead creature being targeted is the best guess.
     if Plain(UnitExists("target")) and Plain(UnitIsDead("target")) then
@@ -524,6 +525,15 @@ local function learnRep(id, i, link)
 end
 
 local MAX_PRICE_VENDORS = 8  -- vendor prices kept per item
+
+local function samePrice(a, b)
+    if type(a) ~= "table" or a.g ~= b.g or #(a.c or {}) ~= #(b.c or {}) then return false end
+    for i, cost in ipairs(b.c or {}) do
+        local o = a.c[i]
+        if type(o) ~= "table" or o.n ~= cost.n or o.q ~= cost.q then return false end
+    end
+    return true
+end
 local pricesChanged = false
 local function learnPrice(id, vendor, i)
     local okP, price, extended = pcall(merchantPrice, i)
@@ -539,8 +549,9 @@ local function learnPrice(id, vendor, i)
         for _ in pairs(byVendor) do n = n + 1 end
         if n >= MAX_PRICE_VENDORS then return end  -- the same item at every vendor: a few are enough
     end
-    byVendor[vendor] = { g = (price or 0) > 0 and price or nil, c = costs }
-    pricesChanged = true
+    local new = { g = (price or 0) > 0 and price or nil, c = costs }
+    if not samePrice(byVendor[vendor], new) then pricesChanged = true end  -- (rebuilds BiS and PvP marks)
+    byVendor[vendor] = new
 end
 
 local function onMerchantShow()
@@ -562,7 +573,12 @@ local function onMerchantShow()
     end
     -- A vendor of gear without a known location: the player stands next to it (map pin).
     if sellsGear then recordSpot(vendor) end
-    if pricesChanged then pricesChanged = false; ns:InvalidateSourcesCache() end  -- prices show in source lines
+    if pricesChanged then  -- prices show in source lines; an honor price makes an item PvP gear
+        pricesChanged = false
+        ns:InvalidateSourcesCache()
+        if ns.InvalidateGearKinds then ns:InvalidateGearKinds() end
+        if ns.InvalidateBis then ns:InvalidateBis() end
+    end
 end
 
 local function onTradeSkillShow()
@@ -621,7 +637,7 @@ function ns:EnableLearning()
     end
     f:SetScript("OnEvent", function(_, event, arg1)
         if event == "LOOT_READY" or event == "LOOT_OPENED" then
-            onLootOpened(event)
+            pcall(onLootOpened, event)  -- learning only: never an error for the player
         elseif event == "LOOT_CLOSED" then
             readyCount = nil
         elseif event == "START_LOOT_ROLL" then

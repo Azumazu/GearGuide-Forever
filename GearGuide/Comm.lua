@@ -316,11 +316,23 @@ end
 ---------------------------------------------------------------------------
 -- The hidden realm channel
 ---------------------------------------------------------------------------
+-- Off every chat window, so its join/leave notices don't show (a chat window only shows the
+-- channels on its list). JoinTemporaryChannel doesn't put it on one; this cleans up older versions'
+-- joins. Only the saved setting is changed (the game's own lists are never written by GearGuide:
+-- that would taint chat), so a window that had it lets it go after the next reload.
 local function hideChannel()
-    if not ChatFrame_RemoveChannel then return end
+    if not RemoveChatWindowChannel then return end
     for i = 1, (NUM_CHAT_WINDOWS or 10) do
         local cf = _G["ChatFrame" .. i]
-        if cf then pcall(ChatFrame_RemoveChannel, cf, CHANNEL_NAME) end
+        local list = cf and cf.channelList
+        if type(list) == "table" then
+            for _, name in pairs(list) do
+                if type(name) == "string" and name:lower() == CHANNEL_NAME:lower() then
+                    pcall(RemoveChatWindowChannel, i, CHANNEL_NAME)
+                    break
+                end
+            end
+        end
     end
 end
 
@@ -330,6 +342,7 @@ local function joinChannel()
         C_Timer.After(JOIN_DELAY, joinChannel)
         return
     end
+    hideChannel()  -- first: no "Joined Channel" notice
     if channelIndex() == 0 then pcall(JoinTemporaryChannel, CHANNEL_NAME) end
     C_Timer.After(3, function()
         hideChannel()
@@ -343,16 +356,6 @@ end
 
 local function leaveChannel()
     if channelIndex() > 0 and LeaveChannelByName then pcall(LeaveChannelByName, CHANNEL_NAME) end
-end
-
--- Chat filter: hides "Joined Channel: GearGuideShare" and the channel's other notices.
-local OUR_CHANNEL = CHANNEL_NAME:lower()
-local function isOurNotice(_, _, ...)
-    for i = 4, 9 do
-        local v = ns.Plain((select(i, ...)))
-        if type(v) == "string" and v:lower():find(OUR_CHANNEL, 1, true) then return true end
-    end
-    return false
 end
 
 ---------------------------------------------------------------------------
@@ -399,11 +402,6 @@ function ns:StartComm()
     C_Timer.After(60, function()
         if IsInGuild and IsInGuild() then shareRecent("GUILD") end
     end)
-    if ChatFrame_AddMessageEventFilter then
-        for _, e in ipairs({ "CHAT_MSG_CHANNEL_NOTICE", "CHAT_MSG_CHANNEL_NOTICE_USER" }) do
-            ChatFrame_AddMessageEventFilter(e, isOurNotice)
-        end
-    end
     C_Timer.After(JOIN_DELAY, joinChannel)
     if ticker then ticker:Cancel() end
     ticker = C_Timer.NewTicker(SEND_INTERVAL, flush)

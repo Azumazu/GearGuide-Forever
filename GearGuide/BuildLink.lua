@@ -2,8 +2,14 @@ local _, ns = ...
 
 ---------------------------------------------------------------------------
 -- Build links in chat. "Link in chat" (Build menu) writes "[GearGuide build: Name]" into the chat
--- box. Other GearGuide users see it as a link; clicking it asks the poster's GearGuide for the build
--- over a hidden addon whisper, and the answer is saved and opened in the simulator.
+-- box. Other GearGuide users get a clickable GearGuide line under it ("Alice linked a build: [...]");
+-- clicking it asks the poster's GearGuide for the build over a hidden addon whisper, and the answer
+-- is saved and opened in the simulator.
+--
+-- The chat lines themselves are never touched (no chat message filter): code run inside the chat
+-- frame's message handling taints the lines it stores, and the game then errors on their protected
+-- line IDs (reporting a player clears that player's lines). GearGuide reads the chat events on its
+-- own frame and prints its own line instead.
 --
 -- Only builds you linked are answered (a copy of the set at the time you linked it, kept for
 -- LINK_DAYS), so nobody can ask for builds you never shared. Players without GearGuide see the
@@ -186,21 +192,41 @@ local CHAT_EVENTS = {
     "CHAT_MSG_WHISPER_INFORM", "CHAT_MSG_CHANNEL",
 }
 
-function ns.BuildLinkFilter(_, event, msg, author, ...)
+local announced = {}  -- ["sender:name"] = GetTime(): one line per link, not one per repeat
+local ANNOUNCE_GAP = 60
+
+-- A chat line with build tags in it: a clickable GearGuide line per build. Your own links get one
+-- too (it opens your copy), so you can check what you sent. Returns the lines printed (tests).
+function ns.BuildLinkFromChat(event, msg, author)
     msg, author = ns.Plain(msg), ns.Plain(author)
-    if type(msg) ~= "string" or not msg:find("[GearGuide build: ", 1, true) then return false end
-    local sender = SELF_AUTHORED[event] and ns.Plain(UnitName("player")) or author
-    if type(sender) ~= "string" or sender == "" then return false end
-    local out, n = msg:gsub(TAG_PATTERN, function(name)
-        return "|cffdca77f|H" .. LINK_TYPE .. sender .. ":" .. name .. "|h[GearGuide build: " .. name .. "]|h|r"
-    end)
-    if n == 0 then return false end
-    return false, out, author, ...
+    if type(msg) ~= "string" or not msg:find("[GearGuide build: ", 1, true) then return 0 end
+    local mine = SELF_AUTHORED[event] or (type(author) == "string" and isSelf(author))
+    if mine then author = ns.Plain(UnitName("player")) end
+    if type(author) ~= "string" or author == "" then return 0 end
+    local n, now = 0, GetTime()
+    for name in msg:gmatch(TAG_PATTERN) do
+        local key = short(author) .. ":" .. name
+        if not announced[key] or now - announced[key] > ANNOUNCE_GAP then
+            announced[key] = now
+            n = n + 1
+            local link = "|cffdca77f|H" .. LINK_TYPE .. author .. ":" .. name .. "|h[GearGuide build: " .. name .. "]|h|r"
+            if mine then
+                ns.Print("You linked a build: " .. link .. " (GearGuide users get a line like this to click)")
+            else
+                ns.Print(short(author) .. " linked a build: " .. link .. " (click to load it)")
+            end
+        end
+    end
+    return n
 end
 
+local lastLink, lastClick = nil, 0
 local function onLinkClicked(link)
     link = ns.Plain(link)
     if type(link) ~= "string" then return end
+    -- Both click routes may report the same click.
+    if link == lastLink and GetTime() - lastClick < 0.3 then return end
+    lastLink, lastClick = link, GetTime()
     local sender, name = link:match("^" .. LINK_TYPE:gsub("%p", "%%%0") .. "([^:]+):(.+)$")
     if sender then ns:RequestLinkedBuild(sender, name) end
 end
@@ -211,16 +237,20 @@ f:SetScript("OnEvent", function(_, event, prefix, message, channel, sender)
     if event == "PLAYER_LOGIN" then
         if registerPrefix then pcall(registerPrefix, PREFIX) end
         pcall(f.RegisterEvent, f, "CHAT_MSG_ADDON")
-        local addFilter = (ChatFrameUtil and ChatFrameUtil.AddMessageEventFilter) or ChatFrame_AddMessageEventFilter
-        if addFilter then
-            for _, e in ipairs(CHAT_EVENTS) do pcall(addFilter, e, ns.BuildLinkFilter) end
-        end
+        for _, e in ipairs(CHAT_EVENTS) do pcall(f.RegisterEvent, f, e) end
+        -- Clicks on addon links: the game's SetItemRef event, and a hook on SetItemRef itself for
+        -- clients that don't pass addon links on (a secure hook: the game's own code stays clean).
         if EventRegistry and EventRegistry.RegisterCallback then
-            EventRegistry:RegisterCallback("SetItemRef", function(_, link) onLinkClicked(link) end, f)
-        elseif hooksecurefunc then
-            hooksecurefunc("SetItemRef", onLinkClicked)
+            EventRegistry:RegisterCallback("SetItemRef", function(_, link) pcall(onLinkClicked, link) end, f)
+        end
+        if hooksecurefunc and SetItemRef then
+            hooksecurefunc("SetItemRef", function(link) pcall(onLinkClicked, link) end)
         end
         prune()
+        return
+    end
+    if event ~= "CHAT_MSG_ADDON" then  -- a chat line: (prefix, message) are (text, author) here
+        pcall(ns.BuildLinkFromChat, event, prefix, message)
         return
     end
     prefix, message, sender = ns.Plain(prefix), ns.Plain(message), ns.Plain(sender)

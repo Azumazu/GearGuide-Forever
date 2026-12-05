@@ -303,17 +303,19 @@ local function install()
         hooksecurefunc("QuestInfo_Display", queueScan)
     end
     if not hooksecurefunc then return end
-    if type(SetItemButtonQuality) == "function" then
-        hooksecurefunc("SetItemButtonQuality", function(button, _, link) Badges.Update(button, link) end)
-    end
-    if type(SetItemButtonTexture) == "function" then hooksecurefunc("SetItemButtonTexture", onTexture) end
+    -- These run inside the game's item buttons (bags, loot, merchants): never an error there, and
+    -- a secret link (unreadable) just gets no badge.
+    local function onQuality(button, _, link) pcall(Badges.Update, button, ns.Plain(link)) end
+    local function onTex(button, texture) pcall(onTexture, button, ns.Plain(texture)) end
+    if type(SetItemButtonQuality) == "function" then hooksecurefunc("SetItemButtonQuality", onQuality) end
+    if type(SetItemButtonTexture) == "function" then hooksecurefunc("SetItemButtonTexture", onTex) end
     -- Item buttons created from now on get their methods from this mixin (EllesmereUIBags calls them).
     if type(ItemButtonMixin) == "table" then
         if type(ItemButtonMixin.SetItemButtonQuality) == "function" then
-            hooksecurefunc(ItemButtonMixin, "SetItemButtonQuality", function(self, _, link) Badges.Update(self, link) end)
+            hooksecurefunc(ItemButtonMixin, "SetItemButtonQuality", onQuality)
         end
         if type(ItemButtonMixin.SetItemButtonTexture) == "function" then
-            hooksecurefunc(ItemButtonMixin, "SetItemButtonTexture", onTexture)
+            hooksecurefunc(ItemButtonMixin, "SetItemButtonTexture", onTex)
         end
     end
 end

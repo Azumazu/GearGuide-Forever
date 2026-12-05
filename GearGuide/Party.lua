@@ -20,8 +20,14 @@ local members = {}         -- guid -> { name, class, level, spec, links = { [slo
 local pending              -- { guid, unit, at, callback }
 
 local function now() return (GetTime and GetTime()) or 0 end
-local function isPlayer(u) return not UnitIsPlayer or UnitIsPlayer(u) end
-local function connected(u) return not UnitIsConnected or UnitIsConnected(u) end
+-- Unit facts can be secret (client-protected) in instances: those read as unknown (nil), never
+-- compared, tested or used as keys (that's a Lua error for the player).
+local Plain = ns.Plain
+local function guidOf(u) return UnitGUID and Plain(UnitGUID(u)) end
+local function exists(u) return UnitExists and Plain(UnitExists(u)) and true or false end
+local function isPlayer(u) return not UnitIsPlayer or Plain(UnitIsPlayer(u)) ~= false end
+local function connected(u) return not UnitIsConnected or Plain(UnitIsConnected(u)) ~= false end
+local function levelOf(u) local l = UnitLevel and Plain(UnitLevel(u)); return type(l) == "number" and l or nil end
 
 -- Spec of an inspected player: the talent tree with the most points (classic-era clients take an
 -- isInspect flag), else nil.
@@ -42,17 +48,18 @@ local function inspectedSpec(class)
 end
 
 local function readUnit(unit)
-    local guid = UnitGUID(unit)
+    local guid = guidOf(unit)
     if not guid then return end
     local _, class = UnitClass(unit)
+    class = Plain(class)
     local m = members[guid] or {}
     members[guid] = m
     -- Names can be secret inside instances (they can't be compared or edited then): keep the last plain one.
-    m.name, m.class, m.level = ns.Plain(UnitName(unit)) or m.name, ns.Plain(class) or m.class, UnitLevel(unit)
+    m.name, m.class, m.level = ns.Plain(UnitName(unit)) or m.name, class or m.class, levelOf(unit) or m.level
     m.links = {}
     for _, slot in ipairs(INSPECT_SLOTS) do
-        local link = GetInventoryItemLink(unit, slot)
-        if link then m.links[slot] = link end
+        local link = Plain(GetInventoryItemLink(unit, slot))
+        if type(link) == "string" then m.links[slot] = link end
     end
     m.spec = inspectedSpec(class) or m.spec
     m.at = now()
@@ -66,9 +73,11 @@ end
 -- Starts an inspect of `unit` (a party member or the target). callback(unit) runs when it's ready.
 function Party.Inspect(unit, callback)
     if pending and now() - pending.at < INSPECT_TIMEOUT then return false end
-    if not (UnitExists(unit) and isPlayer(unit) and CanInspect and NotifyInspect and CanInspect(unit)) then return false end
+    if not (exists(unit) and isPlayer(unit) and CanInspect and NotifyInspect and Plain(CanInspect(unit))) then return false end
     if InCombatLockdown and InCombatLockdown() then return false end
-    pending = { guid = UnitGUID(unit), unit = unit, at = now(), callback = callback }
+    local guid = guidOf(unit)
+    if not guid then return false end
+    pending = { guid = guid, unit = unit, at = now(), callback = callback }
     NotifyInspect(unit)
     return true
 end
@@ -78,7 +87,7 @@ local function partyUnits()
     if IsInRaid and IsInRaid() then return out end  -- raids use master loot: party only
     for i = 1, 4 do
         local u = "party" .. i
-        if UnitExists(u) and isPlayer(u) then out[#out + 1] = u end
+        if exists(u) and isPlayer(u) then out[#out + 1] = u end
     end
     return out
 end
@@ -90,9 +99,9 @@ local function tick()
     pending = nil
     if inspectWindowOpen() or (InCombatLockdown and InCombatLockdown()) then return end
     for _, u in ipairs(partyUnits()) do
-        local m = members[UnitGUID(u) or ""]
+        local m = members[guidOf(u) or ""]
         local stale = not m or not m.at or now() - m.at > REFRESH_AFTER
-        local inRange = connected(u) and (not CheckInteractDistance or CheckInteractDistance(u, 1))
+        local inRange = connected(u) and (not CheckInteractDistance or Plain(CheckInteractDistance(u, 1)))
         if stale and inRange and Party.Inspect(u) then return end
     end
 end
@@ -182,12 +191,12 @@ function Party.Assess(link)
     out.inParty = #units > 0
     out.members = {}  -- everyone in the party: { name, class, spec, gain (nil: no upgrade), checked }
     for _, u in ipairs(units) do
-        local m = members[UnitGUID(u) or ""]
+        local m = members[guidOf(u) or ""]
         local gain
         if not gear then
             -- not gear: just the names (and their picks)
         elseif m and m.links then
-            gain = Party.Gain(item, m.class, m.spec, UnitLevel(u) or m.level, m.links)
+            gain = Party.Gain(item, m.class, m.spec, levelOf(u) or m.level, m.links)
             if gain and gain > 0.05 then
                 out.others[#out.others + 1] = { name = m.name, class = m.class, spec = m.spec, gain = gain }
             else
@@ -892,10 +901,13 @@ function Party.OnLootRoll(rollID, rollTime)
     end
 end
 
-local function addRollTooltip(tip, rollID)
+-- resize: old clients (a hook after SetLootRollItem, the tooltip already sized). Newer ones add the
+-- lines from the item tooltip post-call (Tooltip.lua), before the game sizes it: no tip:Show() from
+-- GearGuide inside the game's tooltip code.
+local function addRollTooltip(tip, rollID, resize)
     if GearGuideDB and GearGuideDB.lootRollHelp == false then return end
-    local link = GetLootRollItemLink and GetLootRollItemLink(rollID)
-    if not link then return end
+    local link = GetLootRollItemLink and ns.Plain(GetLootRollItemLink(rollID))
+    if type(link) ~= "string" then return end
     local a = Party.Assess(link)
     if not a.item or not ns.EQUIPLOC_GROUP[a.item.eq or ""] then return end
     tip:AddLine(" ")
@@ -910,7 +922,19 @@ local function addRollTooltip(tip, rollID)
         tip:AddLine(string.format("%d party member%s not checked yet (out of inspect range)", a.unchecked,
             a.unchecked == 1 and "" or "s"), 0.6, 0.6, 0.6, true)
     end
-    tip:Show()
+    if resize then tip:Show() end
+end
+
+-- The roll an item tooltip belongs to: its owner is a roll frame's icon (or the frame), which has
+-- the rollID. nil for every other item tooltip.
+function Party.RollTooltipLines(tip)
+    local owner = tip and tip.GetOwner and tip:GetOwner()
+    for _ = 1, 2 do
+        if type(owner) ~= "table" then return end
+        local id = ns.Plain(rawget(owner, "rollID"))
+        if type(id) == "number" then addRollTooltip(tip, id, false) return end
+        owner = owner.GetParent and owner:GetParent()
+    end
 end
 
 ---------------------------------------------------------------------------
@@ -1103,11 +1127,11 @@ end
 
 -- /gg inspect: the target's gear into the Build Simulator.
 function ns:InspectTarget()
-    if not UnitExists("target") or not isPlayer("target") then
+    if not exists("target") or not isPlayer("target") then
         ns.Print("Target a player first.")
         return
     end
-    if UnitIsUnit and UnitIsUnit("target", "player") then
+    if UnitIsUnit and Plain(UnitIsUnit("target", "player")) then
         ns:SimResetToEquipped()
         ns:ShowWindow("simulator")
         return
@@ -1130,16 +1154,16 @@ for _, e in ipairs({ "INSPECT_READY", "START_LOOT_ROLL", "CANCEL_LOOT_ROLL", "CH
 end
 events:SetScript("OnEvent", function(_, event, arg1, arg2)
     if event == "INSPECT_READY" then
-        if pending and arg1 == pending.guid then
+        if pending and Plain(arg1) == pending.guid then
             local p = pending
             pending = nil
-            if UnitGUID(p.unit) == p.guid then
+            if guidOf(p.unit) == p.guid then
                 readUnit(p.unit)
                 if p.callback then p.callback(p.unit) end
             end
             -- Leave the game's own Inspect window its data; otherwise let the client forget it.
             if not inspectWindowOpen() and ClearInspectPlayer then ClearInspectPlayer() end
-        elseif InspectFrame and InspectFrame.unit and UnitGUID(InspectFrame.unit) == arg1 then
+        elseif InspectFrame and InspectFrame.unit and guidOf(InspectFrame.unit) == Plain(arg1) and Plain(arg1) ~= nil then
             readUnit(InspectFrame.unit)  -- the player inspected someone: free gear data for us
             addInspectButton()
         end
@@ -1159,7 +1183,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2)
         if r and activeRoll == arg1 then showRollPanel(arg1) end  -- "Waiting for the others..."
     elseif event == "GROUP_ROSTER_UPDATE" then
         local keep = {}
-        for _, u in ipairs(partyUnits()) do keep[UnitGUID(u) or ""] = true end
+        for _, u in ipairs(partyUnits()) do keep[guidOf(u) or ""] = true end
         for guid in pairs(members) do if not keep[guid] then members[guid] = nil end end
         updateTicker()
     elseif event == "ADDON_LOADED" and arg1 == "Blizzard_InspectUI" then
@@ -1167,8 +1191,9 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2)
     elseif event == "PLAYER_LOGIN" then
         addInspectButton()
         updateTicker()
-        if GameTooltip and GameTooltip.SetLootRollItem and hooksecurefunc then
-            hooksecurefunc(GameTooltip, "SetLootRollItem", addRollTooltip)
+        local postCalls = TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall
+        if not postCalls and GameTooltip and GameTooltip.SetLootRollItem and hooksecurefunc then
+            hooksecurefunc(GameTooltip, "SetLootRollItem", function(tip, rollID) pcall(addRollTooltip, tip, rollID, true) end)
         end
     end
 end)

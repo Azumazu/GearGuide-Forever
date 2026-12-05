@@ -318,6 +318,9 @@ if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and
         pcall(addVariantLines, tip, link)
         pcall(addExtraSourceLines, tip, link)
         pcall(addBisLine, tip, link)
+        if ns.AddAltLines then pcall(ns.AddAltLines, ns, tip, link) end  -- your other characters
+        if ns.AddAuctionLine then pcall(ns.AddAuctionLine, ns, tip, link) end  -- auction house price
+        if ns.Party and ns.Party.RollTooltipLines then pcall(ns.Party.RollTooltipLines, tip) end  -- loot roll: who it's for
     end)
 else
     for _, t in ipairs({ GameTooltip, ItemRefTooltip }) do
@@ -329,8 +332,12 @@ else
                 local ok2, added = pcall(addVariantLines, tip)
                 local ok4, extraAdded = pcall(addExtraSourceLines, tip)
                 local ok5, bisAdded = pcall(addBisLine, tip)
+                local ok7, altAdded, ok8, ahAdded = false, false, false, false
+                local _, l = tip:GetItem()
+                if ns.AddAltLines then ok7, altAdded = pcall(ns.AddAltLines, ns, tip, l) end
+                if ns.AddAuctionLine then ok8, ahAdded = pcall(ns.AddAuctionLine, ns, tip, l) end
                 if (ok1 and gainAdded) or (ok2 and added) or (ok3 and repAdded) or (ok4 and extraAdded)
-                    or (ok5 and bisAdded) or (ok6 and setAdded) then tip:Show() end
+                    or (ok5 and bisAdded) or (ok6 and setAdded) or (ok7 and altAdded) or (ok8 and ahAdded) then tip:Show() end
             end)
         end
     end
