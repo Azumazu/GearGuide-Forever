@@ -317,6 +317,7 @@ local function rememberInstanceZone(z)
     if GearGuideLearned.instanceZones[z] ~= kind then
         GearGuideLearned.instanceZones[z] = kind
         ns.instanceIndex, ns.zoneIndex = nil, nil
+        if ns.InvalidateRaidGear then ns:InvalidateRaidGear() end
     end
 end
 ns.RememberInstanceZone = rememberInstanceZone  -- (tests)
@@ -581,7 +582,66 @@ local function onMerchantShow()
     end
 end
 
-local function onTradeSkillShow()
+-- An item another GearGuide user shared that this database doesn't have (new WoW Forever gear,
+-- crafted or looted): learned like one of the player's own finds, if the client knows it as gear.
+-- An ID the client doesn't know, or that isn't gear, is refused. True when the item's record
+-- exists or is on its way from the server.
+function ns:LearnSharedItem(id)
+    if self:GetItem(id) then return true end
+    local _, _, _, equipLoc = getInstant(id)
+    if not ns.EQUIPLOC_GROUP[equipLoc or ""] then return false end
+    self:LearnLink("item:" .. id)
+    return true
+end
+
+-- The profession window's crafted gear. WoW Forever's client has the newer C_TradeSkillUI (no
+-- GetNumTradeSkills): every recipe the window lists, known or not, is read a chunk per frame (the
+-- whole list at once holds the window), each once per session. Older clients: the classic list.
+local CRAFT_CHUNK = 40
+local readRecipes = {}  -- [recipeID] = true once its schematic was read
+local craftScan         -- the scan in flight: { ids, i, profession, again }
+local onTradeSkillShow
+
+local function professionName()
+    local base = C_TradeSkillUI.GetBaseProfessionInfo and C_TradeSkillUI.GetBaseProfessionInfo()
+    local name = type(base) == "table" and Plain(base.professionName)
+    return type(name) == "string" and name ~= "" and name or nil
+end
+
+local function craftStep(scan)
+    local last = math.min(scan.i + CRAFT_CHUNK, #scan.ids)
+    for k = scan.i + 1, last do
+        local recipeID = Plain(scan.ids[k])
+        if recipeID and not readRecipes[recipeID] then
+            local ok, schematic = pcall(C_TradeSkillUI.GetRecipeSchematic, recipeID, false)
+            if ok and type(schematic) == "table" then  -- (none yet: the client sends it a moment later)
+                readRecipes[recipeID] = true
+                local item = Plain(schematic.outputItemID)
+                if type(item) == "number" and item > 0 then  -- (enchants make no item)
+                    pcall(ns.LearnLink, ns, "item:" .. item, { t = "craft", n = scan.profession, z = "" })
+                end
+            end
+        end
+    end
+    scan.i = last
+    if last < #scan.ids then
+        C_Timer.After(0, function() craftStep(scan) end)
+        return
+    end
+    craftScan = nil
+    if scan.again then onTradeSkillShow() end  -- the window changed while this one ran
+end
+
+function onTradeSkillShow()
+    if C_TradeSkillUI and C_TradeSkillUI.GetAllRecipeIDs and C_TradeSkillUI.GetRecipeSchematic then
+        if craftScan then craftScan.again = true return end
+        local profession = professionName()
+        local ok, ids = pcall(C_TradeSkillUI.GetAllRecipeIDs)
+        if not (profession and ok and type(ids) == "table" and #ids > 0) then return end
+        craftScan = { ids = ids, i = 0, profession = profession }
+        craftStep(craftScan)
+        return
+    end
     if type(GetNumTradeSkills) ~= "function" or type(GetTradeSkillItemLink) ~= "function" then return end
     local profession = GetTradeSkillLine and GetTradeSkillLine() or "Profession"
     local src = { t = "craft", n = profession, z = "" }
@@ -632,6 +692,7 @@ function ns:EnableLearning()
     -- LOOT_OPENED is skipped when LOOT_READY already read the same slots.
     for _, e in ipairs({ "LOOT_READY", "LOOT_OPENED", "LOOT_CLOSED", "START_LOOT_ROLL", "CHAT_MSG_LOOT", "QUEST_DETAIL", "QUEST_COMPLETE", "MERCHANT_SHOW",
         "GET_ITEM_INFO_RECEIVED", "QUEST_LOG_UPDATE", "TRADE_SKILL_SHOW", "TRADE_SKILL_UPDATE",
+        "TRADE_SKILL_LIST_UPDATE", "TRADE_SKILL_DATA_SOURCE_CHANGED",
         "PLAYER_TARGET_CHANGED", "UPDATE_MOUSEOVER_UNIT", "NAME_PLATE_UNIT_ADDED" }) do
         safeRegister(f, e)
     end
@@ -654,8 +715,9 @@ function ns:EnableLearning()
             onMerchantShow()
         elseif event == "TRADE_SKILL_SHOW" then
             onTradeSkillShow()
-        elseif event == "TRADE_SKILL_UPDATE" then
-            -- Fires on every craft and list change: read the window once things settle.
+        elseif event == "TRADE_SKILL_UPDATE" or event == "TRADE_SKILL_LIST_UPDATE"
+            or event == "TRADE_SKILL_DATA_SOURCE_CHANGED" then
+            -- Fire on every craft and list change: read the window once things settle.
             if not tradeTimer then
                 tradeTimer = C_Timer.NewTimer(1, function() tradeTimer = nil; onTradeSkillShow() end)
             end

@@ -33,13 +33,15 @@ end
 -- Pre-raid means level 60 gear: the lowest level that counts (BiS candidates, Gear Browser filter).
 ns.BIS_MIN_LEVEL = 50
 
--- Raid areas: MC and BWL are tiers; the other raids' loot (Onyxia, ZG, AQ, Naxxramas) is in none.
+-- Raid areas: MC and BWL are tiers; the other raids' loot (Onyxia, ZG, AQ, Naxxramas, and Forever's
+-- Barrow Deeps and Hyjal Summit) is in none.
 local RAID_AREAS = { [2717] = "MC", [2677] = "BWL", [2159] = "OTHER", [1977] = "OTHER", [3429] = "OTHER",
     [3428] = "OTHER", [3456] = "OTHER" }
 -- Learned sources carry zone names: the client's (localized, from the area IDs) and English ones.
 local RAID_NAMES = { ["molten core"] = "MC", ["blackwing lair"] = "BWL", ["onyxia's lair"] = "OTHER",
     ["zul'gurub"] = "OTHER", ["ruins of ahn'qiraj"] = "OTHER", ["ahn'qiraj temple"] = "OTHER",
-    ["temple of ahn'qiraj"] = "OTHER", ["naxxramas"] = "OTHER" }
+    ["temple of ahn'qiraj"] = "OTHER", ["naxxramas"] = "OTHER",
+    ["barrow deeps"] = "OTHER", ["the barrow deeps"] = "OTHER", ["hyjal summit"] = "OTHER" }  -- Forever's own raids
 local namesLocalized = false
 
 local function raidOf(z)
@@ -184,6 +186,76 @@ function ns:ItemInTierUpTo(id, tierKey)
 end
 
 ---------------------------------------------------------------------------
+-- Content within reach (max level): 5-man dungeons first, then raids as your gear gets there.
+-- A raid takes about the item level of its loot less REACH_GAP (its median rare and epic gear: MC
+-- 66, ZG 68, AQ20 72, Onyxia and BWL 76, AQ40 77, Naxxramas 83 today). Worked out from the data,
+-- so new raids get their place on their own.
+---------------------------------------------------------------------------
+local REACH_GAP = 8
+local reachCache = {}  -- id -> { average item level it takes, the raid (instance) or nil }
+
+-- The average item level a raid takes, or nil (no rare or epic gear of it known).
+function ns:RaidEntry(inst)
+    if inst.entry == nil then
+        local ils = {}
+        for id in pairs(inst.items) do
+            local it = self:GetItem(id)
+            if it and it.il and (it.q or 0) >= 3 and ns.EQUIPLOC_GROUP[it.eq] then ils[#ils + 1] = it.il end
+        end
+        table.sort(ils)
+        inst.entry = #ils > 0 and (ils[math.floor((#ils + 1) / 2)] - REACH_GAP) or false
+    end
+    return inst.entry or nil
+end
+
+-- What one source takes: 0 for anyone at max level (5-man dungeons, quests, vendors, crafting, world
+-- drops), a raid's entry level for its loot, the item's level less REACH_GAP for gear above dungeon
+-- level from elsewhere (world bosses; quest, vendor and crafted gear that needs raid materials).
+local function sourceReach(self, s, item, index)
+    if s.t == "pvp" or s.t == "start" then return 0 end
+    local inst = s.z and index.find(s.z)
+    local il = item.il or 0
+    if inst and inst.raid then return self:RaidEntry(inst) or (il - REACH_GAP), inst end
+    if raidOf(s.z) then return il - REACH_GAP end  -- a raid the index doesn't have
+    if il <= itemLevelGate().pre or s.t == "world" then return 0 end
+    if s.t == "drop" and (inst or dungeonOf(s.z)) then return 0 end  -- a 5-man's loot
+    return il - REACH_GAP
+end
+
+-- The average item level an item takes to get (0: anyone), and the raid it's from (or nil). The
+-- easiest of its sources counts.
+function ns:ItemReach(id, item)
+    local hit = reachCache[id]
+    if hit then return hit[1], hit[2] end
+    item = item or self:GetItem(id)
+    local need, where
+    if item then
+        local index = self:InstanceIndex()
+        eachSource(id, function(s)
+            local r, inst = sourceReach(self, s, item, index)
+            if not need or r < need then need, where = r, inst end
+        end)
+    end
+    need = math.max(0, need or 0)
+    reachCache[id] = { need, where }
+    return need, where
+end
+
+-- Raids by the item level they take: { { inst =, entry = } }.
+function ns:RaidSteps()
+    local out = {}
+    for _, inst in ipairs(self:InstanceIndex().list) do
+        local entry = inst.raid and self:RaidEntry(inst)
+        if entry then out[#out + 1] = { inst = inst, entry = entry } end
+    end
+    table.sort(out, function(a, b)
+        if a.entry ~= b.entry then return a.entry < b.entry end
+        return a.inst.name < b.inst.name
+    end)
+    return out
+end
+
+---------------------------------------------------------------------------
 -- Best in slot
 ---------------------------------------------------------------------------
 local BIS_LEVEL = 60
@@ -203,6 +275,7 @@ function ns:InvalidateBis()
     bisGen = bisGen + 1
     lastChange = GetTime and GetTime() or 0
     tierSets, tierRank, dungeonNames = nil, nil, nil
+    reachCache = {}
 end
 
 -- Keeps the best two entries (score order, lower item ID first on ties).

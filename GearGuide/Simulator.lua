@@ -120,11 +120,23 @@ local function weaponInfo(link)
 end
 ns.SimWeaponInfo = weaponInfo
 
+-- What an item's enchant adds on the character sheet: its flat stats (Enchants.lua); procs don't
+-- show on the sheet, and "+N Damage" isn't added to the weapon's damage range.
+local function enchantStats(link)
+    local eid = ns.LinkEnchant and ns.LinkEnchant(link)
+    if not eid then return nil end
+    local _, text = ns:GetEnchant(eid)
+    return ns.ParseEnchantText(text)
+end
+
 local function sumStats(links)
     local t = {}
     for _, link in pairs(links) do
         if link then
             for k, v in pairs(itemStats(link)) do t[k] = (t[k] or 0) + v end
+            for k, v in pairs(enchantStats(link) or {}) do
+                if k ~= "WDMG" then t[k] = (t[k] or 0) + v end
+            end
         end
     end
     return t
@@ -252,8 +264,8 @@ function ns:SimulateStats(simLinks, eqLinks, class, live)
     local S = {}
     local function add(k, delta) if live[k] then S[k] = live[k] + delta end end
     for _, k in ipairs({ "STR", "AGI", "STA", "INT", "SPI" }) do add(k, d[k]) end
-    add("HEALTH", d.STA * HEALTH_PER_STA)
-    add("MANA", d.INT * MANA_PER_INT)
+    add("HEALTH", d.STA * HEALTH_PER_STA + d.HEALTH)  -- (HEALTH, MANA: enchants like "+100 Health")
+    add("MANA", d.INT * MANA_PER_INT + d.MANA)
     add("ARMOR", d.ARMOR + d.AGI * ARMOR_PER_AGI)
     local dAP = d.AP + d.STR * r[1] + d.AGI * r[2]
     local dRAP = d.AP + d.RAP + d.AGI * r[3]
@@ -318,6 +330,40 @@ function ns:SimSetSlot(slot, link)
 end
 
 function ns:SimSlots() return simDB().slots end
+
+-- "item:id:enchant:..." with another enchant (nil: none). Other fields (random bonus...) stay.
+function ns.LinkWithEnchant(link, eid)
+    local s = itemString(link)
+    if type(s) ~= "string" or not s:find("^item:") then return nil end
+    local fields = {}
+    for f in (s .. ":"):gmatch("([^:]*):") do fields[#fields + 1] = f end
+    while #fields < 3 do fields[#fields + 1] = "" end
+    fields[3] = (eid and eid > 0) and tostring(eid) or ""
+    return table.concat(fields, ":")
+end
+
+-- Puts an enchant (nil: none) on the item in `slot` of the simulated set.
+function ns:SimSetEnchant(slot, eid)
+    local slots = simDB().slots
+    if not slots[slot] then return false end
+    simDB().live = false
+    slots[slot] = ns.LinkWithEnchant(slots[slot], eid)
+    return true
+end
+
+-- The best enchant for your spec on every piece of the set that has one.
+function ns:SimBestEnchants()
+    local n = 0
+    for _, slot in ipairs(ALL_SLOTS) do
+        local link = simDB().slots[slot]
+        local a = link and self.EnchantAdvice and self:EnchantAdvice(link)
+        if a and a.current ~= a.best.id then
+            self:SimSetEnchant(slot, a.best.id)
+            n = n + 1
+        end
+    end
+    return n
+end
 
 ---------------------------------------------------------------------------
 -- Saved builds (per character): named copies of the simulated set. db.active is the build the set
@@ -548,6 +594,36 @@ function ns:SimShoppingList()
         if #a.items ~= #b.items then return #a.items > #b.items end
         return a.label < b.label
     end)
+    -- Enchants in the set that your gear doesn't have yet (the kit, Formula or trainer for each), and
+    -- the reagents an enchanter needs for them, added up.
+    local enchants, reagents, byReagent = { label = "Enchants", kind = "enchants", items = {} },
+        { label = "Enchanting reagents", kind = "reagents", items = {} }, {}
+    for _, slot in ipairs(ALL_SLOTS) do
+        local link = slots[slot]
+        local eid = link and ns.LinkEnchant and ns.LinkEnchant(link)
+        if eid then
+            local worn = itemString(GetInventoryItemLink("player", slot))
+            local onIt = worn and ns.LinkToId(worn) == ns.LinkToId(link) and ns.LinkEnchant(worn) == eid
+            if not onIt then
+                local e = self:GetEnchant(eid)
+                enchants.items[#enchants.items + 1] = { slot = slot, enchant = eid, link = link,
+                    sourceItem = self:EnchantSourceItem(eid) }
+                if e and e.r and not (e.i and e.i[1]) then  -- an enchanter casts it: reagents
+                    for i = 1, #e.r - 1, 2 do
+                        local r = byReagent[e.r[i]]
+                        if not r then
+                            r = { id = e.r[i], count = 0 }
+                            byReagent[e.r[i]] = r
+                            reagents.items[#reagents.items + 1] = r
+                        end
+                        r.count = r.count + e.r[i + 1]
+                    end
+                end
+            end
+        end
+    end
+    if enchants.items[1] then groups[#groups + 1] = enchants end
+    if reagents.items[1] then groups[#groups + 1] = reagents end
     return groups, need, total
 end
 
@@ -712,10 +788,12 @@ function ns:SimRecommend()
     local class, level = ctx.class, ctx.level or 1
     local setup = self:WeaponSetup(class, ctx.spec, level)
     local caps = activeCaps(weights, ctx, level)
+    local reach = self:ReachLevel(level)  -- max level: content your gear is ready for (Recommend.lua)
     local buckets = {}
     local function consider(item, link, id, worn)
         if self:IsIgnored(id) then return end  -- the player banned it from recommendations
         if not worn and self:RaidGearTooEarly(item, level) then return end  -- raid gear waits for max level
+        if not worn and reach and self:ItemReach(id, item) > reach then return end
         local groups = self:GroupsForItem(item, setup)
         if not groups or not self:IsUsable(item, class, level) or ns.EffectiveLevel(item) > level
             or not ns.WeaponTypeAllowed(item, class, ctx.spec, level) then return end
@@ -1075,7 +1153,7 @@ function ns:CreateSimulatorPanel(parent)
             GameTooltip:AddLine(" ")
             GameTooltip:AddLine("You're wearing: " .. (worn or "nothing"), 0.86, 0.66, 0.5, true)
         end
-        GameTooltip:AddLine("Click: choose an item for this slot. Right-click: empty it.", 0.4, 1, 0.6, true)
+        GameTooltip:AddLine("Click: choose an item or its enchant for this slot. Right-click: empty it.", 0.4, 1, 0.6, true)
         GameTooltip:Show()
     end
 
@@ -1098,6 +1176,18 @@ function ns:CreateSimulatorPanel(parent)
         local ac = Skin:Color("accent")
         b.changed:SetColorTexture(ac[1], ac[2], ac[3], 1)
         b.sel = outline(b, "accent", 2)
+        -- Missing or weak enchant (as on the character window): the enchanting icon in the corner.
+        b.ench = CreateFrame("Frame", nil, b)
+        b.ench:SetSize(13, 13)
+        b.ench:SetPoint("TOPLEFT", b, "TOPLEFT", 1, -1)
+        b.ench.edge = b.ench:CreateTexture(nil, "ARTWORK")
+        b.ench.edge:SetAllPoints()
+        b.ench.icon = b.ench:CreateTexture(nil, "OVERLAY")
+        b.ench.icon:SetPoint("TOPLEFT", 1, -1)
+        b.ench.icon:SetPoint("BOTTOMRIGHT", -1, 1)
+        b.ench.icon:SetTexture(ns.ENCHANT_ICON)
+        b.ench.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        b.ench:Hide()
         b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
         b:SetScript("OnClick", function(self, button)
             local link = simDB().slots[self.slot]
@@ -1154,6 +1244,10 @@ function ns:CreateSimulatorPanel(parent)
             local worn = GetInventoryItemLink("player", slot)
             b.changed:SetShown(not sameItem(link, itemString(worn)))
             b.sel:SetShown(slot == state.slot)
+            local a = link and ns.EnchantAdvice and ns:EnchantMarksEnabled() and ns:EnchantAdvice(link)
+            local color = a and ns.ENCHANT_MARK_COLORS[a.state]
+            if color then b.ench.edge:SetColorTexture(color[1], color[2], color[3], 1) end
+            b.ench:SetShown(color ~= nil)
         end
         local level = UnitLevel("player") or 1
         local className = UnitClass("player") or ""
@@ -1377,8 +1471,40 @@ function ns:CreateSimulatorPanel(parent)
         refreshAll()
     end)
 
+    -- "Enchant: ..." under it: switches the list to the enchants for the item in this slot (and back).
+    local enchRow = CreateFrame("Button", nil, picker)
+    enchRow:SetHeight(24)
+    enchRow:SetPoint("TOPLEFT", clearRow, "BOTTOMLEFT", 0, -2)
+    enchRow:SetPoint("RIGHT", picker, "RIGHT", -6, 0)
+    Skin:BarRow(enchRow, 24)
+    enchRow:SetBarStyle("item")
+    enchRow:SetBarQuality(nil, "accent")
+    enchRow:SetBarIcon(ns.ENCHANT_ICON)
+    enchRow.hint = Skin:Text(enchRow, Skin.SIZE.small, "textDim")
+    enchRow.hint:SetPoint("RIGHT", enchRow, "RIGHT", -6, 0)
+    enchRow.hint:SetJustifyH("RIGHT")
+    enchRow.hint:SetWordWrap(false)
+    enchRow.name = Skin:Text(enchRow, Skin.SIZE.normal, "text")
+    enchRow.name:SetPoint("LEFT", enchRow, "LEFT", enchRow.barContentX, 0)
+    enchRow.name:SetPoint("RIGHT", enchRow.hint, "LEFT", -6, 0)
+    enchRow.name:SetWordWrap(false)
+    enchRow:SetScript("OnClick", function()
+        state.enchantMode = not state.enchantMode
+        state.resetScroll = true
+        refreshAll()
+    end)
+    enchRow:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine("Enchant", 1, 1, 1)
+        GameTooltip:AddLine(state.enchantMode and "Click: back to the items for this slot."
+            or "Click: list the enchants for the item in this slot, the best for your spec first. The set's "
+            .. "stats count its enchants.", nil, nil, nil, true)
+        GameTooltip:Show()
+    end)
+    enchRow:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
     local listBox = CreateFrame("Frame", nil, picker)
-    listBox:SetPoint("TOPLEFT", clearRow, "BOTTOMLEFT", 0, -2)
+    listBox:SetPoint("TOPLEFT", enchRow, "BOTTOMLEFT", 0, -2)
     listBox:SetPoint("BOTTOMRIGHT", -6, 6)
 
     local list
@@ -1405,6 +1531,25 @@ function ns:CreateSimulatorPanel(parent)
             local delta = d.score - state.current
             local dc = math.abs(delta) < 0.05 and "textDim" or (delta > 0 and "upgrade" or "downgrade")
             row.score:SetText(string.format("%.1f %s(%+.1f)|r", d.score, Skin:Hex(dc), delta))
+        elseif d.kind == "ench" or d.kind == "noench" then
+            local src = d.eid and ns:EnchantSourceItem(d.eid)
+            row:SetBarQuality(src and (ns:GetItem(src) or {}).q or 1)
+            row:SetBarIcon(src and ns.ItemIcon(src) or ns.ENCHANT_ICON)
+            row:SetBarDimmed(d.kind == "noench")
+            if d.kind == "ench" then
+                local _, text = ns:GetEnchant(d.eid)
+                row.name:SetText(ns:EnchantName(d.eid) .. (text and (" " .. Skin:Hex("textDim") .. "(" .. text .. ")|r") or ""))
+            else
+                row.name:SetText(Skin:Hex("textDim") .. "No enchant|r")
+            end
+            local delta = d.value - (state.enchantValue or 0)
+            local dc = math.abs(delta) < 0.05 and "textDim" or (delta > 0 and "upgrade" or "downgrade")
+            row.score:SetText(string.format("%.1f %s(%+.1f)|r", d.value, Skin:Hex(dc), delta))
+        elseif d.kind == "allbest" then
+            row:SetBarQuality(nil, "accent")
+            row:SetBarIcon(ns.ENCHANT_ICON)
+            row:SetBarDimmed(false)
+            row.name:SetText("Best enchant on every piece of the set")
         else
             row:SetBarQuality(nil, "accent")
             row:SetBarIcon(nil)
@@ -1432,6 +1577,10 @@ function ns:CreateSimulatorPanel(parent)
             end
             if d.kind == "item" or d.kind == "worn" then
                 ns:SimSetSlot(state.slot, d.link)
+            elseif d.kind == "ench" or d.kind == "noench" then
+                ns:SimSetEnchant(state.slot, d.eid)
+            elseif d.kind == "allbest" then
+                ns:SimBestEnchants()
             else
                 return
             end
@@ -1445,6 +1594,14 @@ function ns:CreateSimulatorPanel(parent)
                 GameTooltip:Show()
             elseif d.kind == "item" then
                 ns:ShowItemTooltip(row, d.id, { score = d.score, delta = d.score - state.current, beside = panel })
+            elseif d.kind == "ench" then
+                GameTooltip:SetOwner(row, "ANCHOR_NONE")
+                GameTooltip:SetPoint("TOPLEFT", panel, "TOPRIGHT", 8, 0)
+                local e, text = ns:GetEnchant(d.eid)
+                local cur = state.enchantCurrent
+                ns:EnchantTooltip(GameTooltip, { best = { id = d.eid, value = d.value, e = e, text = text },
+                    current = cur, currentValue = state.enchantValue or 0, list = {} }, SLOT_LABELS[state.slot])
+                GameTooltip:Show()
             end
         end,
         onLeave = function() GameTooltip:Hide() end,
@@ -1453,7 +1610,37 @@ function ns:CreateSimulatorPanel(parent)
 
     local function isSelectedRow(d)
         local cur = simDB().slots[state.slot]
+        if state.enchantMode then
+            local e = cur and ns.LinkEnchant(cur)
+            return (d.kind == "ench" and d.eid == e) or (d.kind == "noench" and cur ~= nil and not e)
+        end
         return (d.kind == "item" or d.kind == "worn") and cur ~= nil and sameItem(cur, d.link)
+    end
+
+    -- Enchant mode: the enchants that fit the item in the slot, best for the spec first.
+    local function enchantRows(cur, item, list, text)
+        local rows = {}
+        if not cur then
+            rows[1] = { kind = "note", text = "Put an item in this slot to choose its enchant" }
+            return rows, 0
+        end
+        rows[1] = { kind = "allbest" }
+        rows[2] = { kind = "noench", value = 0 }
+        local seen, n = {}, 0
+        for _, x in ipairs(list) do
+            seen[x.id] = true
+            if text == "" or ns:EnchantName(x.id):lower():find(text, 1, true) then
+                rows[#rows + 1] = { kind = "ench", eid = x.id, value = x.value }
+                n = n + 1
+            end
+        end
+        if state.enchantCurrent and not seen[state.enchantCurrent] then  -- on it, but worth nothing to the spec
+            rows[#rows + 1] = { kind = "ench", eid = state.enchantCurrent, value = state.enchantValue or 0 }
+        end
+        if not item or not list[1] then
+            rows[#rows + 1] = { kind = "note", text = "No known enchant adds anything to this item for your spec" }
+        end
+        return rows, n
     end
 
     local function updatePicker()
@@ -1461,6 +1648,17 @@ function ns:CreateSimulatorPanel(parent)
         local slot = state.slot
         local cur = simDB().slots[slot]
         state.current = rowScore(cur)
+        -- The enchant row: what's on the item, and how much the best one would add.
+        local eItem = cur and ns:ItemForEnchants(cur)
+        local eList = eItem and ns:EnchantsFor(eItem, weights, ctx) or {}
+        local curE = cur and ns.LinkEnchant(cur)
+        state.enchantCurrent = curE
+        state.enchantValue = (curE and eItem) and (ns:EnchantValue(curE, eItem, weights, ctx)) or 0
+        enchRow.name:SetText("Enchant: " .. (curE and ns:EnchantName(curE) or (Skin:Hex("textDim") .. "none|r")))
+        if not eList[1] then enchRow.hint:SetText(cur and "none for this item" or "")
+        elseif eList[1].id == curE then enchRow.hint:SetText("the best is on it")
+        else enchRow.hint:SetText(Skin:Hex("upgrade") .. string.format("best +%.1f", eList[1].value - state.enchantValue) .. "|r") end
+        enchRow:SetBarSelected(state.enchantMode == true)
         pTitle:SetText(SLOT_LABELS[slot])
         search:SetPlaceholder("Search " .. SLOT_LABELS[slot]:lower() .. " items by name")
         clearRow:SetBarIcon(emptySlotTexture(slot))
@@ -1472,6 +1670,18 @@ function ns:CreateSimulatorPanel(parent)
         maxBox:SetPlaceholder(tostring(level))
         lvlHint:SetText((db.minL or db.maxL) and "" or "up to your level")
         local text = (state.text or ""):lower()
+        if state.enchantMode then
+            local rows, n = enchantRows(cur, eItem, eList, text)
+            search:SetPlaceholder("Search enchants by name")
+            pCount:SetText(string.format("%d enchant%s", n, n == 1 and "" or "s"))
+            list:SetSelected(isSelectedRow, true)
+            list:SetData(rows)
+            if state.resetScroll then
+                state.resetScroll = false
+                list:ScrollToTop()
+            end
+            return
+        end
         local rows, items = {}, {}
         local worn = GetInventoryItemLink("player", slot)
         if worn then
@@ -1768,18 +1978,40 @@ function ns:CreateSimulatorPanel(parent)
         fillRow = function(row, d)
             row.src:SetText("")
             -- Places start at the left edge in copper; their items are indented under them.
-            local indent = (d.kind == "item") and 14 or 0
+            local under = d.kind == "item" or d.kind == "enchant" or d.kind == "reagent"
+            local indent = under and 14 or 0
             row:SetBarIndent(indent)
             row.name:ClearAllPoints()
-            row.name:SetPoint("LEFT", row, "LEFT", d.kind == "item" and (row.barContentX + indent) or 8, 0)
+            row.name:SetPoint("LEFT", row, "LEFT", under and (row.barContentX + indent) or 8, 0)
             row.name:SetPoint("RIGHT", row.src, "LEFT", -6, 0)
             if d.kind == "header" then
                 row:SetBarStyle("header")
                 row:SetBarQuality(nil, "accent")
                 row:SetBarIcon(nil)
-                row.name:SetText(Skin:Hex("accent") .. d.text .. "|r")
-                row.src:SetText(string.format("%d item%s", d.count, d.count == 1 and "" or "s"))
-                row.src:SetWidth(60)
+                row.name:SetText(Skin:Hex("accent") .. d.text .. "|r"
+                    .. (d.cost and (Skin:Hex("textDim") .. "  about|r " .. ns.CoinText(d.cost)) or ""))
+                local unit = d.unit or "item"
+                row.src:SetText(string.format("%d %s%s", d.count, unit, d.count == 1 and "" or "s"))
+                row.src:SetWidth(80)
+            elseif d.kind == "enchant" then
+                row:SetBarStyle("item")
+                row:SetBarQuality(d.sourceItem and (ns:GetItem(d.sourceItem) or {}).q or 1)
+                row:SetBarIcon(d.sourceItem and ns.ItemIcon(d.sourceItem) or ns.ENCHANT_ICON)
+                row.name:SetText(ns:EnchantName(d.enchant) .. " " .. Skin:Hex("textDim") .. "("
+                    .. (ns.ENCHANT_SLOT_LABELS[d.slot] or "") .. ")|r")
+                row.src:SetText(ns:EnchantSourceText(d.enchant))
+                row.src:SetWidth(math.floor((shopBox:GetWidth() or 300) * 0.45))
+            elseif d.kind == "reagent" then
+                row:SetBarStyle("item")
+                row:SetBarQuality((ns:GetItem(d.id) or {}).q or select(3, ns.GetItemInfo(d.id)) or 1)
+                row:SetBarIcon(ns.ItemIcon(d.id))
+                row.name:SetText(d.count .. " " .. ((ns:GetItem(d.id) or {}).n or ns.GetItemInfo(d.id) or ("Item " .. d.id)))
+                -- What you have (bags and bank), and what the rest costs at the auction house.
+                local parts = {}
+                if d.have > 0 then parts[1] = string.format("you have %d", d.have) end
+                if d.cost then parts[#parts + 1] = ns.CoinText(d.cost) end
+                row.src:SetText(table.concat(parts, ", "))
+                row.src:SetWidth(150)
             elseif d.kind == "item" then
                 row:SetBarStyle("item")
                 row:SetBarQuality(d.item and d.item.q)
@@ -1793,7 +2025,18 @@ function ns:CreateSimulatorPanel(parent)
             end
         end,
         onClick = function(row, d, button)
-            if d.kind ~= "item" or button ~= "LeftButton" then return end
+            if button ~= "LeftButton" then return end
+            local src = (d.kind == "enchant" and d.sourceItem) or (d.kind == "reagent" and d.id) or nil
+            if src then  -- the kit, Formula or reagent: its link, or where to get it on the map
+                if IsModifiedClick and IsModifiedClick("CHATLINK") then
+                    if ChatEdit_InsertLink then ChatEdit_InsertLink(itemLinkFor("item:" .. src)) end
+                    return
+                end
+                local s = ns:GetSources(src)[1]
+                if s and ns.HasLocation(s) then ns:ShowSourceOnMap(s) end
+                return
+            end
+            if d.kind ~= "item" then return end
             if IsModifiedClick and IsModifiedClick("CHATLINK") then
                 if ChatEdit_InsertLink then ChatEdit_InsertLink(itemLinkFor(d.link)) end
                 return
@@ -1801,6 +2044,22 @@ function ns:CreateSimulatorPanel(parent)
             if d.source then ns:ShowSourceOnMap(d.source) end
         end,
         onEnter = function(row, d)
+            if d.kind == "enchant" then
+                GameTooltip:SetOwner(row, "ANCHOR_NONE")
+                GameTooltip:SetPoint("TOPLEFT", panel, "TOPRIGHT", 8, 0)
+                local _, text = ns:GetEnchant(d.enchant)
+                GameTooltip:AddLine(ns:EnchantName(d.enchant), 1, 1, 1)
+                if text then GameTooltip:AddLine(text, 0.4, 1, 0.4) end
+                ns:AddEnchantHowLines(GameTooltip, d.enchant)
+                GameTooltip:Show()
+                return
+            elseif d.kind == "reagent" then
+                GameTooltip:SetOwner(row, "ANCHOR_NONE")
+                GameTooltip:SetPoint("TOPLEFT", panel, "TOPRIGHT", 8, 0)
+                GameTooltip:SetHyperlink("item:" .. d.id)
+                GameTooltip:Show()
+                return
+            end
             if d.kind ~= "item" then return end
             GameTooltip:SetOwner(row, "ANCHOR_NONE")
             GameTooltip:SetPoint("TOPLEFT", panel, "TOPRIGHT", 8, 0)
@@ -1825,9 +2084,23 @@ function ns:CreateSimulatorPanel(parent)
             rows[1] = { kind = "note", text = "You have every item in this set." }
         end
         for _, g in ipairs(groups) do
-            rows[#rows + 1] = { kind = "header", text = g.label, count = #g.items }
+            local header = { kind = "header", text = g.label, count = #g.items,
+                unit = (g.kind == "enchants" and "enchant") or (g.kind == "reagents" and "reagent") or nil }
+            rows[#rows + 1] = header
             for _, it in ipairs(g.items) do
-                rows[#rows + 1] = { kind = "item", id = it.id, item = it.item, link = it.link, source = it.source }
+                if g.kind == "enchants" then
+                    rows[#rows + 1] = { kind = "enchant", slot = it.slot, enchant = it.enchant, sourceItem = it.sourceItem }
+                elseif g.kind == "reagents" then
+                    -- The ones you don't have yet, at the auction house price you saw; the header adds them up.
+                    local have = GetItemCount and ns.Plain(GetItemCount(it.id, true)) or 0
+                    local price = ns.AuctionPrice and ns:AuctionPrice(it.id)
+                    local more = math.max(0, it.count - have)
+                    local cost = price and more > 0 and price * more or nil
+                    if cost then header.cost = (header.cost or 0) + cost end
+                    rows[#rows + 1] = { kind = "reagent", id = it.id, count = it.count, have = have, cost = cost }
+                else
+                    rows[#rows + 1] = { kind = "item", id = it.id, item = it.item, link = it.link, source = it.source }
+                end
             end
         end
         shopCount:SetText(total == 0 and "" or string.format("%d of %d to get", need, total))

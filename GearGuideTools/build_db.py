@@ -405,8 +405,9 @@ def collect(saved: Path, corrections: Path = CORRECTIONS, include_learned: bool 
         from import_questie import resolve_npc_sources
         resolve_npc_sources(items, questie)
         from extras import drop_sourceless
-        mounts, toys, recipes = drop_sourceless(items)
-        print(f"With sources: {mounts} mounts, {toys} toy candidates, {recipes} recipes")
+        mounts, toys, recipes, enhancements = drop_sourceless(items)
+        print(f"With sources: {mounts} mounts, {toys} toy candidates, {recipes} recipes, "
+              f"{enhancements} enhancement items (kits, scopes, Arcanums...)")
     hidden = hide_by_source(items, corrections)
     if hidden:
         print(f"Hidden by source (_hide_sources): {len(hidden)} items")

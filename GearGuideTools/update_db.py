@@ -504,11 +504,12 @@ def unpack_loc(loc: list) -> list:
 
 def write_lua(out: Path, items: dict[int, dict], meta: dict, header: list[str] | None = None,
               randoms: dict[int, list] | None = None, npcs: dict[int, str] | None = None,
-              sets: dict[int, dict] | None = None) -> None:
+              sets: dict[int, dict] | None = None, enchants: dict[int, dict] | None = None) -> None:
     """randoms: {group: [suffix id, chance, ...]} for items with random variants (item.rg = group).
     npcs: {creature id: name} (GearGuide_Data.npcs): names creatures from their GUID when the
     game hides the name (dungeons).
-    sets: {set id: {n, size, b}} (GearGuide_Data.sets): set bonuses learned in game."""
+    sets: {set id: {n, size, b}} (GearGuide_Data.sets): set bonuses learned in game.
+    enchants: {enchant id: record} (GearGuide_Data.enchants, see enchants.py)."""
     items = {iid: dict(rec) for iid, rec in items.items()}  # don't mutate the caller's records
     tag_item_factions(items)
     pool, locs = intern_sources(items)
@@ -537,6 +538,10 @@ def write_lua(out: Path, items: dict[int, dict], meta: dict, header: list[str] |
         lines.append("GearGuide_Data.sets = {}")
         lines.append("local T = GearGuide_Data.sets")
         lines += [f"T[{sid}]={lua_val(sets[sid])}" for sid in sorted(sets)]
+    if enchants:
+        lines.append("GearGuide_Data.enchants = {}")
+        lines.append("local E = GearGuide_Data.enchants")
+        lines += [f"E[{eid}]={lua_val(enchants[eid])}" for eid in sorted(enchants)]
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_suffix(".lua.tmp")
     tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")

@@ -75,16 +75,18 @@ def cmangos_mounts(dump: Path) -> dict[int, dict]:
 
 
 def extra_items(questie: Path | None, cmangos: Path | None) -> dict[int, dict]:
-    """{item id: record} for mounts and toy candidates (no sources yet)."""
+    """{item id: record} for mounts, toy candidates, recipes and enhancement items (no sources yet)."""
     out: dict[int, dict] = {}
     if cmangos and cmangos.exists():
         out.update(cmangos_mounts(cmangos))
+        from enchants import enchant_data  # armor kits, scopes, Arcanums...: x = "e" (enchants.py)
+        out.update(enchant_data(cmangos)[1])
     if questie:
         for iid, rec in questie_extras(questie).items():
             old = out.get(iid)
             out[iid] = {**rec, **({"q": old["q"]} if old and "q" in old else {})}
-            if old and old["x"] == "m":
-                out[iid]["x"] = "m"  # cmangos' spell check says mount
+            if old and old["x"] in ("m", "e"):
+                out[iid] = {**out[iid], **old}  # cmangos' spell check says mount / enhancement
     return out
 
 
@@ -99,8 +101,9 @@ def add_extras(items: dict[int, dict], questie: Path | None, cmangos: Path | Non
     return n
 
 
-def drop_sourceless(items: dict[int, dict]) -> tuple[int, int, int]:
-    """After the source merge: extras without any source are removed. Returns (mounts, toys, recipes) kept."""
+def drop_sourceless(items: dict[int, dict]) -> tuple[int, int, int, int]:
+    """After the source merge: extras without any source are removed. Returns (mounts, toys, recipes,
+    enhancement items) kept."""
     for iid in [i for i, r in items.items() if r.get("x") and not r.get("src")]:
         del items[iid]
-    return tuple(sum(1 for r in items.values() if r.get("x") == k) for k in ("m", "t", "r"))
+    return tuple(sum(1 for r in items.values() if r.get("x") == k) for k in ("m", "t", "r", "e"))

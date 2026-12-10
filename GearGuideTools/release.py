@@ -326,10 +326,20 @@ def main() -> int:
                            != norm((old.get(iid) or {}).get("rg") and old_randoms.get(old[iid]["rg"])))
     if variant_items:
         print(f"  random variants changed for {len(variant_items)} items")
+    # Enchants (enchants.py): from the cmangos dump, else the shipped ones; texts read in game.
+    import enchants as ench_mod
+    old_enchants = ench_mod.read_shipped(DATA)
+    enchants = ench_mod.merge(ench_mod.enchant_data(args.cmangos)[0] if args.cmangos else None,
+                              old_enchants, ench_mod.learned_enchants(saved))
+    enchants_changed = sorted(e for e in set(enchants) | set(old_enchants) if enchants.get(e) != old_enchants.get(e))
+    if enchants:
+        read = sum(1 for e in enchants.values() if e.get("t"))
+        print(f"  enchants: {len(enchants)} ({read} with their text read in game), {len(enchants_changed)} new or changed")
     item_changes = bool(added or removed or changed)
     questie_release = questie_updated and bool(sources_changed or new_sources)
-    if not item_changes and not questie_release and not new_prices and not variant_items and not (args.sources and new_sources) and not args.force:
-        print("No confirmed item changes and no QuestieDB source changes: nothing to release. "
+    if (not item_changes and not questie_release and not new_prices and not variant_items and not enchants_changed
+            and not (args.sources and new_sources) and not args.force):
+        print("No confirmed item or enchant changes and no QuestieDB source changes: nothing to release. "
               "(--sources releases newly learned sources.)")
         return 0
     if args.dry_run:
@@ -351,7 +361,7 @@ def main() -> int:
     sets = {**read_sets(DATA), **learned_sets(saved)}
     if sets:
         print(f"Set bonuses learned in game: {len(sets)} sets")
-    write_lua(DATA, items, meta, header=HEADER, randoms=randoms, npcs=npcs, sets=sets)
+    write_lua(DATA, items, meta, header=HEADER, randoms=randoms, npcs=npcs, sets=sets, enchants=enchants)
     if args.cmangos:  # BoE world drops and their creatures (else the shipped WorldDrops.lua stays)
         import world_drops
         world = world_drops.build(args.cmangos, set(items), questie)

@@ -315,7 +315,7 @@ local function applyColumns(r, w)
         r.name:SetPoint("LEFT", r, "LEFT", r.nameX + indent, 0)
         r.name:SetPoint("RIGHT", anchor, "LEFT", -GAP, 0)
     end
-    local itemCols = (r.kind == "item" or r.kind == "colheader")
+    local itemCols = (r.kind == "item" or r.kind == "colheader" or r.kind == "enchant" or r.kind == "place")
     r.slot:SetShown(itemCols and showSlot)
     r.source:SetShown(itemCols and showSource)
 end
@@ -409,11 +409,14 @@ end
 
 local ITEM_INDENT = 18  -- Recommended tab: items sit indented under their slot / Favorites header
 local PLACE_INDENT = 14 -- Gear Browser: items under their place header (as in the simulator's shopping list)
+-- Gearing path (Recommended tab at max level)
+local PATH_ICON, DUNGEON_ICON, RAID_ICON = "Interface\\Icons\\INV_Misc_Map_01", "Interface\\Icons\\INV_Misc_Key_03",
+    "Interface\\Icons\\INV_Misc_Head_Dragon_01"
 
 local function fillRow(row, d)
     row.kind = d.kind
     if row.SetBarIndent then
-        row:SetBarIndent((d.kind == "item" and state.tab == "recommended") and ITEM_INDENT
+        row:SetBarIndent(((d.kind == "item" or d.kind == "enchant" or d.kind == "place") and state.tab == "recommended") and ITEM_INDENT
             or (d.kind == "item" and d.grouped) and PLACE_INDENT or 0)
     end
     applyColumns(row, row:GetWidth())
@@ -450,12 +453,61 @@ local function fillRow(row, d)
         row.score:SetText(scoreText(d.score, d.delta))
         row.source:SetText(ns:SourceSummary(d.id, d.zone))
         setRowDone(row, ns:GetCompletion(d.id, d.class) == "done")
+    elseif d.kind == "enchant" then
+        -- Recommended tab: a worn piece's best enchant, what's on it now, how to get the best one
+        local a, Skin = d.advice, ns.Skin
+        local best = a.best
+        local src = ns:EnchantSourceItem(best.id)
+        row:SetBarStyle("item")
+        row:SetBarQuality(src and (select(3, ns.GetItemInfo(src)) or (ns:GetItem(src) or {}).q) or 1)
+        row:SetBarIcon(src and rowIcon(src) or ns.ENCHANT_ICON)
+        setItemColumnsShown(row, true)
+        row.score:Show()
+        local onIt = a.current == best.id
+        row.mark:SetText(onIt and ns.READY_MARK or "")
+        local now = a.current and ns:EnchantName(a.current) or "no enchant"
+        row.name:SetText(ns:EnchantName(best.id)
+            .. (best.text and (" " .. Skin:Hex("textDim") .. "(" .. best.text .. ")|r") or "")
+            .. (onIt and "" or (" " .. Skin:Hex("textDim") .. "- now: " .. now .. "|r")))
+        row.slot:SetText(ns.ENCHANT_SLOT_LABELS[d.slot] or "")
+        row.lvl:SetText("")
+        row.score:SetText(onIt and (Skin:Hex("textDim") .. "on it|r")
+            or (Skin:Hex("upgrade") .. string.format("+%.1f", a.gain) .. "|r"))
+        row.source:SetText(ns:EnchantSourceText(best.id))
+        setRowDone(row, onIt or a.state == "ok")
+    elseif d.kind == "place" then
+        -- Gearing path: a dungeon or raid your gear is ready for, with the upgrades it has for you
+        local inst, Skin = d.inst, ns.Skin
+        row:SetBarStyle("item")
+        row:SetBarQuality(inst.raid and 4 or 3)
+        row:SetBarIcon(inst.raid and RAID_ICON or DUNGEON_ICON)
+        setItemColumnsShown(row, true)
+        row.score:Show()
+        row.mark:SetText("")
+        row.name:SetText(inst.name .. " " .. Skin:Hex("textDim") .. (inst.raid and "(raid)" or "(5-man)") .. "|r")
+        row.slot:SetText(string.format("%d upgrade%s", d.count, d.count == 1 and "" or "s"))
+        row.lvl:SetText("")
+        row.score:SetText(Skin:Hex("upgrade") .. string.format("+%.1f", d.gain) .. "|r")
+        row.source:SetText(inst.minL and ((inst.minL == inst.maxL) and ("level " .. inst.minL)
+            or ("levels " .. inst.minL .. "-" .. inst.maxL)) or "")
+        setRowDone(row, false)
     elseif d.kind == "header" then
         row:SetBarStyle("header")
         setItemColumnsShown(row, false)
         setRowDone(row, false)
         row.hLabel:SetText(d.label)
-        if d.fav then
+        if d.path then
+            -- "Gearing path" section header: your average item level
+            row:SetBarIcon(PATH_ICON)
+            row:SetBarQuality(nil, "accent")
+            row.hLink:SetText(ns.Skin:Hex("textDim") .. string.format("your item level %d", math.floor(d.ilvl)) .. "|r")
+        elseif d.enchants then
+            -- "Enchants" section header on the Recommended tab
+            row:SetBarIcon(ns.ENCHANT_ICON)
+            row:SetBarQuality(nil, "accent")
+            row.hLink:SetText(ns.Skin:Hex("textDim") .. (d.count > 0 and string.format("%d to improve", d.count)
+                or "all enchanted well") .. "|r")
+        elseif d.fav then
             -- "Favorites" section header on the Recommended tab
             row:SetBarIcon(ns.Skin.STAR, { 0, 1, 0, 1 })
             row:SetBarQuality(nil, "accent")
@@ -497,6 +549,30 @@ local function rowOnEnter(row, d)
         GameTooltip:SetHyperlink(d.equippedLink)
         GameTooltip:Show()
         placeTooltipBesideWindow(row)
+    elseif d.kind == "enchant" then
+        GameTooltip:SetOwner(row, "ANCHOR_NONE")
+        ns:EnchantTooltip(GameTooltip, d.advice, ns.ENCHANT_SLOT_LABELS[d.slot])
+        GameTooltip:Show()
+        placeTooltipBesideWindow(row)
+    elseif d.kind == "place" then
+        -- Its upgrades for you, best first
+        GameTooltip:SetOwner(row, "ANCHOR_NONE")
+        GameTooltip:AddLine(d.inst.name, 1, 1, 1)
+        GameTooltip:AddLine(string.format("%d upgrade%s for you here:", d.count, d.count == 1 and "" or "s"), 0.6, 0.6, 0.6)
+        local MAX_LINES = 10
+        for i, p in ipairs(d.ups) do
+            if i > MAX_LINES then
+                GameTooltip:AddLine(string.format("and %d more", #d.ups - MAX_LINES), 0.6, 0.6, 0.6)
+                break
+            end
+            local c = ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[p.item.q or 1]
+            GameTooltip:AddDoubleLine((p.item.n or ("Item " .. p.id)) .. " (" .. ns.SlotLabel(p.item.eq) .. ")",
+                string.format("+%.1f", p.delta), c and c.r or 1, c and c.g or 1, c and c.b or 1, 0.4, 1, 0.4)
+        end
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine("Click: its loot in the Gear Browser", 0.4, 1, 0.6)
+        GameTooltip:Show()
+        placeTooltipBesideWindow(row)
     end
 end
 
@@ -531,6 +607,12 @@ local function rowOnClick(row, d, button)
         else
             selectItem(d.id, d.class, d.spec)
         end
+    elseif d.kind == "enchant" then
+        -- The kit or Formula: where to get it (the detail panel), or its link with shift-click
+        local src = ns:EnchantSourceItem(d.advice.best.id)
+        if src and not handleModifiedClick(itemLink(src)) and ns:GetItem(src) then selectItem(src, ns:GetPlayerClass()) end
+    elseif d.kind == "place" then
+        ns:BrowseInstance(d.inst.area)
     elseif d.kind == "header" and d.equippedLink then
         if not handleModifiedClick(d.equippedLink) then
             local id = ns.LinkToId(d.equippedLink)
@@ -584,6 +666,24 @@ local function buildRecommendedRows()
     local rows = {}
     emptyDatabaseNote(rows)
 
+    -- Gearing path (max level): the dungeons and raids your gear is ready for with the most upgrades
+    -- for you, and the next raid with the item level it takes (Recommend.lua).
+    local path = ns.GearingPath and ns:GearingPath()
+    if path then
+        rows[#rows + 1] = { kind = "header", path = true, label = "Gearing path", ilvl = path.ilvl }
+        for _, p in ipairs(path.places) do
+            rows[#rows + 1] = { kind = "place", inst = p.inst, count = p.count, gain = p.gain, ups = p.ups }
+        end
+        if #path.places == 0 then
+            rows[#rows + 1] = { kind = "note", text = "No upgrades left in the dungeons and raids your gear is ready for" }
+        end
+        if path.next then
+            rows[#rows + 1] = { kind = "note", text = string.format("Next: %s at item level %d (yours: %d)%s",
+                path.next.inst.name, path.next.entry, math.floor(path.ilvl),
+                path.raidsOpen > 0 and "" or ". Until then, 5-man dungeons gear you up for it.") }
+        end
+    end
+
     -- Favorites section: everything the player has starred, in the order they picked it,
     -- scored against what's equipped in its slot.
     local favs = ns:GetFavorites()
@@ -618,6 +718,23 @@ local function buildRecommendedRows()
             -- spec = nil: follows the player's spec (so the detail panel tracks spec changes).
             rows[#rows + 1] = { kind = "item", id = p.id, item = p.item, score = p.score, delta = p.delta,
                 class = class }
+        end
+    end
+
+    -- Enchants: each piece you wear with the best enchant for your spec (Enchants.lua).
+    if ns.EnchantAdvice then
+        local enchRows, todo = {}, 0
+        for slot = 1, 18 do
+            local link = slot ~= 4 and ns.Plain(GetInventoryItemLink("player", slot)) or nil
+            local a = link and ns:EnchantAdvice(link)
+            if a then
+                if a.state == "none" or a.state == "weak" then todo = todo + 1 end
+                enchRows[#enchRows + 1] = { kind = "enchant", slot = slot, link = link, advice = a }
+            end
+        end
+        if #enchRows > 0 then
+            rows[#rows + 1] = { kind = "header", enchants = true, label = "Enchants", count = todo }
+            for _, r in ipairs(enchRows) do rows[#rows + 1] = r end
         end
     end
     return rows
@@ -1115,11 +1232,11 @@ function updateDetail()
     -- Sources
     bodyAdd("Where to get it", hdr, "accent", 10)
     local sources = ns:GetSources(id)
+    local onMap = 0
     if #sources == 0 then
         bodyAdd("Not discovered yet. GearGuide learns the source when you loot, buy or see the item in game.",
             small, "textDim", 1, 6)
     else
-        local onMap = 0
         for _, s in ipairs(sources) do
             if ns.HasLocation(s) then
                 onMap = onMap + 1
@@ -1130,8 +1247,11 @@ function updateDetail()
                 bodyAdd(BULLET .. ns.FormatSource(s), small, "textDim", 2, 6)
             end
         end
-        if onMap > 0 then bodyAdd("Click a source to show it on the map.", small, "textDim", 4, 6) end
     end
+    -- The auction house is a place to get it too: the last price you saw there.
+    local ah = ns.AuctionPriceText and ns:AuctionPriceText(id)
+    if ah then bodyAdd(BULLET .. "Auction house: " .. ah, small, "text", 2, 6) end
+    if onMap > 0 then bodyAdd("Click a source to show it on the map.", small, "textDim", 4, 6) end
 
     bodyAdd("Item ID " .. id .. DOT .. "Shift-click icon: link" .. DOT .. "Ctrl-click: preview",
         small, "textDim", 10)
@@ -2171,6 +2291,19 @@ function ns:ShowWindow(tab)
     else
         frame:Show() -- OnShow refreshes
     end
+end
+
+-- The Gear Browser on one dungeon's or raid's loot (area ID, or name for one only known from loot),
+-- for your class and spec, every other filter that would hide some of it cleared.
+function ns:BrowseInstance(area)
+    createWindow()
+    local f = state.filter
+    f.instance, f.zone, f.tier, f.slot, f.text = area, 0, 0, 0, ""
+    f.class, f.spec = self:GetPlayerClass(), nil
+    f.favOnly = false
+    state.resetScroll = true
+    syncBrowserControls()
+    self:ShowWindow("browser")
 end
 
 function ns:ToggleWindow()

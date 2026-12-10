@@ -16,7 +16,9 @@ local _, ns = ...
 --             SEND_INTERVAL. The realm channel is quieter still, since every message reaches every
 --             user on the realm: max one message per CHANNEL_INTERVAL, no re-sharing of old finds
 --             at login, the version at most once a day, and no answers to older versions there.
---   Received: validated, only for items in our database, capped per sender; stored separately in
+--   Received: validated, only for gear: items in our database, or ones the client knows as gear
+--             (new WoW Forever gear, crafted or looted: learned then like an own find), capped
+--             per sender; stored separately in
 --             GearGuideLearned.shared with a count of distinct senders per session (names are not
 --             stored). Releases ship a shared source only after 3+ reports (build_db.py).
 --   Version:  "V^1.2.3" rides along (once per session per channel kind). Hearing a newer version
@@ -215,7 +217,11 @@ function ns:IsSettledSource(id, src)
         local pool = GearGuide_Data.sources
         for _, s in ipairs(dbItem.src) do
             if type(s) == "number" then s = pool and pool[s] end
-            if type(s) == "table" and s.t == src.t and s.n == src.n then return true end
+            -- A learned craft names only the profession: a shipped recipe of it settles it.
+            if type(s) == "table" and s.t == src.t and (s.n == src.n
+                or (s.t == "craft" and type(s.n) == "string" and ns.CraftProfession(s.n) == src.n)) then
+                return true
+            end
         end
     end
     local shared = GearGuideLearned.shared and GearGuideLearned.shared[id]
@@ -279,7 +285,8 @@ local function receive(message, sender, kind)
         if v then heardVersion(v, viaChannel) end
         if accepted >= MAX_PER_SENDER then break end
         local id, src = decode(entry)
-        if id and ns:GetItem(id) then  -- only items we know: no junk IDs from strangers
+        -- Only gear we know or the client vouches for (LearnSharedItem): no junk IDs from strangers.
+        if id and (ns:GetItem(id) or (ns.LearnSharedItem and ns:LearnSharedItem(id))) then
             local key = sourceKey(id, src)
             heardFrom[key] = heardFrom[key] or {}
             if not heardFrom[key][sender] then

@@ -572,6 +572,7 @@ end
 -- (only then: gear, level or settings changes don't touch them).
 function ns:InvalidateSourceIndexes()
     self.instanceIndex, self.zoneIndex = nil, nil
+    if self.InvalidateRaidGear then self:InvalidateRaidGear() end
     if self.InvalidateBis then self:InvalidateBis() end  -- content tiers and best in slot (Bis.lua)
     if self.InvalidateGearKinds then self:InvalidateGearKinds() end  -- PvP gear by source (GearFilters.lua)
     self:RequestRefresh()
@@ -688,6 +689,12 @@ local function worldSource(id)
              dc = usual, k = "boe" }
 end
 
+-- A craft source's profession: "Leatherworking (Pattern: X)" (shipped) and "Leatherworking"
+-- (learned from the profession window, which doesn't name the recipe item) -> "Leatherworking".
+function ns.CraftProfession(n)
+    return n:match("^(.-) %(.+%)$") or n
+end
+
 local function computeSources(self, id)
     local out, seen = {}, {}
     local faction = ns.PlayerFaction()
@@ -697,6 +704,10 @@ local function computeSources(self, id)
             -- Zone by name: shipped sources hold area IDs, learned ones zone names, and the same
             -- vendor/quest giver must not be listed twice. The first (shipped, with map spot) wins.
             local key = (s.t or "") .. "|" .. (s.n or "") .. "|" .. tostring(ns.ZoneName(s.z) or s.z or "")
+            -- A learned craft (only the profession) adds nothing to a listed recipe of that profession.
+            local prof = s.t == "craft" and type(s.n) == "string" and ns.CraftProfession(s.n)
+            if prof and prof == s.n and seen["craft*" .. prof] then key = "craft*" .. prof end
+            if prof then seen["craft*" .. prof] = true end
             -- Hide the other faction's quests, city vendors and PvP rewards.
             local mine = not s.f or not faction or s.f == faction
             -- Learned/shared drops from a creature that isn't in the item's known loot table are
@@ -882,21 +893,23 @@ function ns:GetVendorPrice(id, vendor)
     return nil
 end
 
--- "1g 25s" (coin icons where the client has them) + " + 2 Mark of Honor" for each extra cost.
+-- Copper as "1[gold] 25[silver]" with the game's coin icons. GearGuide draws them itself: WoW:
+-- Forever's client has no GetCoinTextureString.
+local COIN = "%d|TInterface\\MoneyFrame\\UI-%sIcon:0:0:2:0|t"
+function ns.CoinText(copper)
+    copper = math.floor((tonumber(copper) or 0) + 0.5)
+    local gold, silver, rest = math.floor(copper / 10000), math.floor(copper / 100) % 100, copper % 100
+    local t = {}
+    if gold > 0 then t[#t + 1] = COIN:format(gold, "Gold") end
+    if silver > 0 then t[#t + 1] = COIN:format(silver, "Silver") end
+    if rest > 0 or #t == 0 then t[#t + 1] = COIN:format(rest, "Copper") end
+    return table.concat(t, " ")
+end
+
+-- Coins + " + 2 Mark of Honor" for each extra cost.
 function ns.FormatPrice(p)
     local parts = {}
-    if p.g and p.g > 0 then
-        if GetCoinTextureString then
-            parts[#parts + 1] = GetCoinTextureString(p.g)
-        else
-            local gold, silver, copper = math.floor(p.g / 10000), math.floor(p.g / 100) % 100, p.g % 100
-            local t = {}
-            if gold > 0 then t[#t + 1] = gold .. "g" end
-            if silver > 0 then t[#t + 1] = silver .. "s" end
-            if copper > 0 then t[#t + 1] = copper .. "c" end
-            parts[#parts + 1] = table.concat(t, " ")
-        end
-    end
+    if p.g and p.g > 0 then parts[#parts + 1] = ns.CoinText(p.g) end
     for _, cost in ipairs(p.c or {}) do
         local icon = cost.i and ("|T" .. cost.i .. ":0|t ") or ""
         parts[#parts + 1] = icon .. (cost.q or 1) .. " " .. (cost.n or "?")
@@ -950,6 +963,10 @@ local FOREVER_DUNGEONS = {
     { name = "Blackmaw Hold", min = 55, max = 60 },
     { name = "Shaper's Terrace", min = 58, max = 60 },
 }
+-- WoW Forever's own raids (December 2026: Barrow Deeps for 10 players, Hyjal Summit for 20), by name
+-- until the data has their area IDs: always in the menu, and their loot is raid gear. Looting inside
+-- any raid marks it as one too (instanceZones), whatever it's called in the player's language.
+local FOREVER_RAIDS = { "Barrow Deeps", "Hyjal Summit" }
 
 -- Level ranges come from the game's Group Finder (its dungeon list: "Deadmines (17 - 26)"), matched
 -- by instance map ID, else by name; wings and gates (Scarlet Monastery, Dire Maul, Blackrock Spire,
@@ -978,6 +995,25 @@ local INSTANCE_LEVELS = {
 -- Zone names compared loosely: the game may say "The Drowned City" where the list says "Drowned City".
 local function nameKey(name)
     return (name:lower():gsub("^the%s+", ""))
+end
+
+-- A source's zone (area ID or name) is a raid: a classic raid, one of Forever's own, or one the
+-- player looted in.
+local raidNameKeys  -- nameKey(name) -> true, built on first use (the client names the classic raids)
+function ns:IsRaidZone(z)
+    if type(z) == "number" then return RAID_AREAS[z] == true end
+    if type(z) ~= "string" or z == "" then return false end
+    if not raidNameKeys then
+        raidNameKeys = {}
+        for area in pairs(RAID_AREAS) do
+            local name = ns.ZoneName(area)
+            if type(name) == "string" and name ~= "" then raidNameKeys[nameKey(name)] = true end
+        end
+        for _, name in ipairs(FOREVER_RAIDS) do raidNameKeys[nameKey(name)] = true end
+    end
+    if raidNameKeys[nameKey(z)] then return true end
+    local kinds = GearGuideLearned and GearGuideLearned.instanceZones
+    return kinds ~= nil and kinds[z] == "raid"
 end
 
 -- The Group Finder's level ranges: { byMap = { [map ID] = { lo, hi } }, byName = { [name] = ... } },
@@ -1050,6 +1086,10 @@ function ns:InstanceIndex()
             or (d.area and addArea(d.area, ns.ZoneName(d.area) or d.name, false))
             or addArea(d.name, d.name, false)
         if inst then inst.levels = { d.min, d.max } end
+    end
+    for _, name in ipairs(FOREVER_RAIDS) do
+        local inst = byName[nameKey(name)] or addArea(name, name, true)
+        if inst then inst.raid = true; inst.levels = inst.levels or { 60, 60 } end
     end
     -- Instances the player looted in that the shipped data doesn't know (new dungeons): by name.
     for name, kind in pairs(GearGuideLearned.instanceZones or {}) do
@@ -1139,7 +1179,8 @@ function ns:InstanceIndex()
         if a.midL ~= b.midL then return a.midL < b.midL end
         return a.name < b.name
     end)
-    self.instanceIndex = { list = list, byArea = areas }
+    -- find(z): the instance of a source's zone (area ID or name), or nil.
+    self.instanceIndex = { list = list, byArea = areas, find = instanceOf }
     return self.instanceIndex
 end
 
@@ -1280,29 +1321,43 @@ end
 -- Raid gear: an item named like loot from a raid (the raid's own copy, and look-alikes such as
 -- WoW Forever's level-30 copies of Molten Core rings). Not recommended before max level: raids
 -- are endgame, whatever a copy's required level says.
+-- Shipped drops count, and drops seen in game (own and shared): a new raid's loot is known from those.
 local raidNames
 function ns:IsRaidGear(item)
     if not item or not item.n then return false end
     if not raidNames then
-        raidNames = {}
         local data = GearGuide_Data
-        for _, dbItem in pairs(data.items or {}) do
-            -- Only raid loot: every creature drop is in a raid (world-drop epics that raid trash
-            -- also carries, like Imbued Plate Pauldrons, stay normal gear).
-            if type(dbItem) == "table" and dbItem.n and dbItem.src then
-                local inRaid, elsewhere = false, false
-                for _, s in ipairs(dbItem.src) do
-                    if type(s) == "number" then s = data.sources and data.sources[s] end
-                    if type(s) == "table" and s.t == "drop" then
-                        if RAID_AREAS[s.z] then inRaid = true else elsewhere = true end
-                    end
-                end
-                if inRaid and not elsewhere then raidNames[dbItem.n] = true end
+        local seen = {}  -- [item ID] = { inRaid, elsewhere }
+        local function judge(id, s)
+            if type(s) == "number" then s = data.sources and data.sources[s] end
+            if type(s) ~= "table" or s.t ~= "drop" then return end
+            local v = seen[id] or { false, false }
+            seen[id] = v
+            if self:IsRaidZone(s.z) then v[1] = true else v[2] = true end
+        end
+        for id, dbItem in pairs(data.items or {}) do
+            if type(dbItem) == "table" and dbItem.src then
+                for _, s in ipairs(dbItem.src) do judge(id, s) end
+            end
+        end
+        for _, store in ipairs({ GearGuideLearned and GearGuideLearned.sources, GearGuideLearned and GearGuideLearned.shared }) do
+            for id, list in pairs(type(store) == "table" and store or {}) do
+                for _, s in ipairs(type(list) == "table" and list or {}) do judge(id, s) end
+            end
+        end
+        -- Only raid loot: every creature drop is in a raid (world-drop epics that raid trash also
+        -- carries, like Imbued Plate Pauldrons, stay normal gear).
+        raidNames = {}
+        for id, v in pairs(seen) do
+            if v[1] and not v[2] then
+                local known = data.items[id] or self:GetItem(id)
+                if known and known.n then raidNames[known.n] = true end
             end
         end
     end
     return raidNames[item.n] == true
 end
+function ns:InvalidateRaidGear() raidNames = nil end
 
 -- Raid gear waits for max level (favorites still show: the player picked those).
 local maxLevel  -- the level cap, asked per item in scans
@@ -2039,6 +2094,21 @@ SlashCmdList.GEARGUIDE = function(msg)
         GearGuideDB.notifiedBuild = nil
         ns.Print("Maintainer mode " .. (GearGuideDB.maintainer and "on: you'll be reminded to rescan after patches."
             or "off."))
+    elseif cmd == "enchants" then
+        -- /gg enchants: what GearGuide read of each enchant; "read" reads every text again; "all" lists more;
+        -- "best": the best enchants for each piece you wear
+        local sub = rest:lower()
+        if sub == "read" then
+            local started = ns:ReadAllEnchantTexts(true, function(read, missing)
+                ns.Print(string.format("Enchant texts read: %d (%d the game shows nothing for).", read, missing))
+                ns:EnchantReport(false)
+            end)
+            if not started then ns.Print("Already reading enchant texts.") end
+        elseif sub == "best" then
+            ns:EnchantBestReport()  -- the best enchants for what you wear, for your spec
+        else
+            ns:EnchantReport(sub == "all")
+        end
     elseif cmd == "rollpreview" or cmd == "roll" then
         ns:PreviewLootRoll()  -- Party.lua: a sample roll with GearGuide's window (nothing is rolled)
     elseif cmd == "inspect" then
@@ -2097,6 +2167,6 @@ SlashCmdList.GEARGUIDE = function(msg)
         ns.Print("Forgot all items, sources and variants learned in game or shared by other players.")
     else
         ns.Print("Commands: /gg (toggle window), /gg browse, /gg rec, /gg settings, /gg inspect (target's gear into the Build Simulator), /gg rollpreview (a sample loot roll), /gg mini [count|auto|hover|opacity 0-100|scale 60-160], /gg minimap, "
-            .. "/gg spec [name], /gg range <below> <above>, /gg sharing [on|off], /gg unknown [on|off], /gg ej, /gg scan [pause|status|reset|full|extend], /gg status, /gg unmark, /gg forget")
+            .. "/gg spec [name], /gg range <below> <above>, /gg sharing [on|off], /gg unknown [on|off], /gg ej, /gg scan [pause|status|reset|full|extend], /gg status, /gg enchants [best|read|all], /gg unmark, /gg forget")
     end
 end

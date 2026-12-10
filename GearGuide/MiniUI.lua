@@ -95,8 +95,24 @@ end
 ---------------------------------------------------------------------------
 -- Rows
 ---------------------------------------------------------------------------
+-- The enchants row: each piece you wear that has no enchant or a weak one, and the best one.
+local function enchantsTooltip(row)
+    GameTooltip:SetOwner(row, "ANCHOR_NONE")
+    GameTooltip:SetPoint("TOPRIGHT", frame, "TOPLEFT", -6, 0)
+    GameTooltip:AddLine("Enchants to improve", 1, 1, 1)
+    for _, t in ipairs(row.pick.enchants) do
+        local a = t.advice
+        GameTooltip:AddDoubleLine(string.format("%s: %s", t.label, ns:EnchantName(a.best.id)),
+            string.format("+%.1f", a.gain), 1, 0.82, 0, 0.4, 1, 0.4)
+        GameTooltip:AddLine("   now: " .. (a.current and ns:EnchantName(a.current) or "no enchant"), 0.6, 0.6, 0.6)
+    end
+    GameTooltip:AddLine("Click: the Recommended tab's Enchants section", 0.4, 1, 0.6)
+    GameTooltip:Show()
+end
+
 local function rowOnEnter(row)
     if not row.pick then return end
+    if row.pick.enchants then enchantsTooltip(row) return end
     ns:ShowItemTooltip(row, row.pick.id, {
         score = row.pick.score, delta = row.pick.delta, beside = frame,  -- outside the tracker, never over it
     })
@@ -117,6 +133,10 @@ end
 local function rowOnClick(row)
     local pick = row.pick
     if not pick then return end
+    if pick.enchants then
+        ns:ShowWindow("recommended")
+        return
+    end
     if IsAltKeyDown and IsAltKeyDown() then
         ns:ToggleFavorite(pick.id)  -- Core refreshes the tracker (favorites are listed first)
         return
@@ -199,6 +219,27 @@ end
 
 local function fillRow(row, pick)
     row.pick = pick
+    if pick.enchants then  -- "Enchant 3 pieces": missing or weak enchants on what you wear (Enchants.lua)
+        local n = #pick.enchants
+        row.mark:SetText("")
+        row:SetBarQuality(nil, "accent")
+        row:SetBarIcon(ns.ENCHANT_ICON)
+        row:SetBarDimmed(false)
+        row.star:SetShown(false)
+        if row.nameShifted ~= false then
+            row.nameShifted = false
+            row.name:ClearAllPoints()
+            row.name:SetPoint("LEFT", row, "LEFT", row.contentX, 0)
+            row.name:SetPoint("RIGHT", row.slot, "LEFT", -4, 0)
+        end
+        row.name:SetText(string.format("Enchant %d piece%s", n, n == 1 and "" or "s"))
+        row.name:SetTextColor(color("text"))
+        row.slot:SetWidth(SLOT_W)
+        row.slot:SetText(n == 1 and pick.enchants[1].label or "")
+        row.delta:SetText(string.format("+%.1f", pick.gain))
+        row:Show()
+        return
+    end
     local item = pick.item or ns:GetItem(pick.id) or {}
     row.mark:SetText(ns:CompletionMarkup(pick.id))
     row:SetBarQuality(item.q)
@@ -535,6 +576,11 @@ function ns:RefreshMini()
     else
         frame.title:SetText("GearGuide")
         picks = self:GetTopPicks(LIST_MAX, db.hideCompleted) or {}
+        -- Pieces you wear with no enchant or a weak one: one row on top (the marks setting hides it).
+        if self.EnchantTodo and self:EnchantMarksEnabled() then
+            local ok, todo, gain = pcall(self.EnchantTodo, self)
+            if ok and todo and todo[1] then table.insert(picks, 1, { enchants = todo, gain = gain }) end
+        end
     end
     if zoneMode ~= wasZone then offset = 0 end  -- a different list: start at its top
     list = picks

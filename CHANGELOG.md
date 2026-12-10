@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.21.0 (2026-12-10)
+
+### New
+
+- Enchant recommendations: GearGuide knows 161 enchants, armor kits, scopes and Arcanums, and what each one gives for your spec, procs like Crusader and Fiery Weapon included. What each enchant does is read in game from its own text.
+  - Recommended tab: an Enchants section lists each worn slot's best enchant, what's on it now, the gain and where to get it.
+  - Build Simulator: each slot's picker has an "Enchant:" row with the best one suggested, plus "all best". The set's stats include its enchants, and the shopping list has Enchants and Enchanting reagents groups.
+  - Tooltips: gear shows its best enchant, and Formulas and kits show which specs they're best for.
+  - Missing-enchant marks: a red mark on worn slots with no enchant and a gold one for a weak enchant, in the character window. The Mini Tracker says how many pieces need an enchant. Two checkboxes under Settings > Tooltips turn the lines and the marks off.
+  - Costs: reagents and kits are priced with the auction house prices you've seen. The simulator only counts what you don't already have in your bags and bank.
+  - `/gg enchants` shows what was read; `/gg enchants best` lists the top 3 for each worn piece.
+- Gearing path at level 60: recommendations stop at the content your gear is ready for. A raid opens once your average item level reaches its loot's typical level less 8 (Molten Core 58, Onyxia and Blackwing Lair 68, Naxxramas 75...). The Recommended tab starts with your item level, up to 4 dungeons and raids in reach ranked by their upgrades, and the next raid to aim for. Settings > Recommendations turns it off.
+- Crafted gear is learned: opening a profession window learns every gear recipe it lists, with "Crafted: <profession>" as its source. WoW: Forever's new craftable gear is shared with other players like looted gear.
+- Auction house scan on open: opening the auction house reads every auction at once, at most every 15 minutes (the game's limit). Settings > Tooltips turns it off.
+
+### Changes
+
+- Loot roll display: each roll gets its own small bar on top of its roll frame. The bar shows how many picked Need, Greed, Pass or haven't picked yet, who's closest to winning and their roll, and your upgrade. Hovering a bar opens the full window. Once you've picked, the bars line up in a column until their rolls end.
+- Loot rolls in a raid: the window lists everyone who picked, with you and the 10 best rolls shown and the rest summed up as "+N more". Raid members' gear is checked too (one at a time, out of combat, in inspect range), so their rows and the chat line show who the item is an upgrade for. The rolls show under WINNER! once everyone has picked.
+- Loot roll bars follow UI addons that restyle or replace the roll frames (EllesmereUI's loot list, ElvUI and the like).
+- Long item names are cut with "..." on the WINNER! view.
+- Prices show the gold, silver and copper coin icons.
+- The item panel shows the auction house price at the end of "Where to get it".
+- With another price addon loaded (Auctionator, TradeSkillMaster, Auctioneer...), its price is the one on tooltips: GearGuide's tooltip line and automatic scan step aside. The scan button still works.
+- WoW: Forever's raids Barrow Deeps and Hyjal Summit are in the Gear Browser's instance menu. Their loot counts as raid gear, so it isn't recommended before 60 or listed as Pre-raid BiS.
+
+### Database
+
+- WoW: Forever's raid patch: 413 new epics. Their sources aren't known yet, so they stay hidden until they're looted and learned in game, like other undiscovered gear.
+- 817 items no longer have a class restriction in the game (PvP rank gear and others), and 415 items have new stats (Expertise, Haste...).
+
+Item database rebuilt from client build 71346: 15066 gear items.
+- Added 524: Runed Ring (862), Light Armor Kit (2304), Medium Armor Kit (2313), Cloak of Flames (3475), Heavy Armor Kit (4265), Crude Scope (4405), Standard Scope (4406), Accurate Scope (4407), Fiery Blaze Enchantment (5421), Steel Weapon Chain (6041), Iron Shield Spike (6042), Iron Counterweight (6043), Mithril Shield Spike (7967), Mithril Spurs (7969), Thick Armor Kit (8173), and 509 more
+- Removed 2: Wood Bundle (271629), Mote of Unstable Magic (274964)
+- Changed 1320: Cured Leather Armor (236), Cured Leather Pants (237), Cured Leather Boots (238), Cured Leather Gloves (239), Scalemail Vest (285), Scalemail Pants (286), Scalemail Boots (287), Scalemail Gloves (718), Rough Leather Boots (796), Tanned Leather Pants (845), Chainmail Armor (847), Chainmail Pants (848), Chainmail Boots (849), Chainmail Gloves (850), Cutlass (851), and 1305 more
+- Item sources updated from QuestieDB 1.1.11 (2023-11-14, 3544060) (4467 items changed)
+- 2380 new item sources
+- Random variants ("...of the Falcon" etc.) with their chances for 1 items
+- Vendor prices for 6 items (cmangos classic-db; prices seen in game take priority)
+
 ## 0.20.0 (2026-12-05)
 
 ### New

@@ -141,9 +141,11 @@ function ns:GetZonePicks(n)
         end
     end
     for _, g in ipairs(self:BuildRecommendations().groups) do
-        for _, p in ipairs(g.upgrades or {}) do
-            p.groupLabel = g.label
-            consider(p)
+        for _, list in ipairs({ g.upgrades or {}, g.beyond or {} }) do  -- beyond: in that raid, it's in reach
+            for _, p in ipairs(list) do
+                p.groupLabel = g.label
+                consider(p)
+            end
         end
     end
     local weights, ctx = self:GetScoringContext()
@@ -253,6 +255,38 @@ end
 
 local MIN_QUALITY = 2  -- Enum.ItemQuality.Uncommon (default; Settings: GearGuideDB.minQuality)
 
+-- Average item level of what you wear: 17 slots (shirt and tabard left out), an empty slot counts 0,
+-- a two-hander counts for the off hand too.
+local AVG_SLOTS = { 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18 }
+function ns:PlayerItemLevel()
+    local total, mainIl, twoHand = 0, 0, false
+    for _, slot in ipairs(AVG_SLOTS) do
+        local link = GetInventoryItemLink and ns.Plain(GetInventoryItemLink("player", slot))
+        local il = 0
+        if link then
+            local _, _, _, ilvl, _, _, _, _, eq = ns.GetItemInfo(link)
+            local it = self:GetItem(ns.LinkToId(link))
+            il = tonumber(ns.Plain(ilvl)) or (it and it.il) or 0
+            eq = ns.Plain(eq) or (it and it.eq)
+            if slot == 16 then mainIl, twoHand = il, eq == "INVTYPE_2HWEAPON" end
+        elseif slot == 17 and twoHand then
+            il = mainIl
+        end
+        total = total + il
+    end
+    return total / #AVG_SLOTS
+end
+
+-- At max level the recommendations keep to content your gear is ready for (Settings), by your
+-- average item level: 5-man dungeons first, raids as you get there (Bis.lua). Returns that item
+-- level, or nil when it doesn't apply.
+function ns:ReachLevel(level)
+    if GearGuideDB.reachFilter == false then return nil end
+    local max = (GetMaxPlayerLevel and ns.Plain(GetMaxPlayerLevel())) or 60
+    if (level or UnitLevel("player")) < max then return nil end
+    return self:PlayerItemLevel()
+end
+
 -- One recommendation pass walks the whole item database (~11.7k items), and several places read
 -- it (Recommended tab, mini tracker, zone picks, creature tooltips, gear pop-ups). The result is
 -- cached until something it depends on changes: RequestRefresh (gear, level, spec, settings,
@@ -278,6 +312,7 @@ function buildRecommendations(self)
     local minL = math.max(1, level - GearGuideDB.levelBehind)
     local maxL = level + GearGuideDB.levelAhead
     local setup = self:WeaponSetup(ctx.class, ctx.spec, level)
+    local reach = self:ReachLevel(level)  -- nil: every source counts
 
     local buckets = {}
     for _, id in ipairs(self:AllItemIds()) do
@@ -300,13 +335,16 @@ function buildRecommendations(self)
                 for _, group in ipairs(groups) do
                     local list = buckets[group]
                     if not list then list = {}; buckets[group] = list end
-                    list[#list + 1] = { id = id, item = item, score = score, armorOk = armorOk }
+                    -- beyond: from content your gear isn't ready for yet (only the zone view uses it:
+                    -- inside that raid, its loot is right there)
+                    list[#list + 1] = { id = id, item = item, score = score, armorOk = armorOk,
+                        beyond = reach and self:ItemReach(id, item) > reach or nil }
                 end
             end
         end
     end
 
-    local result = { minL = minL, maxL = maxL, groups = {}, setup = setup }
+    local result = { minL = minL, maxL = maxL, groups = {}, setup = setup, reach = reach }
     for _, grp in ipairs(ns.SLOT_GROUPS) do
       if not (grp.key == "OFFHAND" and NO_OFFHAND[setup]) then
         -- Baseline is the weakest equipped slot of the group, so a ring that beats
@@ -327,20 +365,71 @@ function buildRecommendations(self)
         for _, p in ipairs(list) do
             if p.armorOk and not equippedIds[p.id] then anyBestArmor = true break end
         end
-        local picks, upgrades = {}, {}
+        local picks, upgrades, beyond = {}, {}, {}
         for _, p in ipairs(list) do
             if not equippedIds[p.id] and (p.armorOk or not anyBestArmor) then
                 p.delta = p.score - eqScore
-                if #picks < PICKS_PER_SLOT then picks[#picks + 1] = p end
-                if p.delta > 0 then upgrades[#upgrades + 1] = p end  -- every real upgrade (zone view)
+                if p.beyond then
+                    if p.delta > 0 then beyond[#beyond + 1] = p end
+                else
+                    if #picks < PICKS_PER_SLOT then picks[#picks + 1] = p end
+                    if p.delta > 0 then upgrades[#upgrades + 1] = p end  -- every real upgrade (zone view)
+                end
             end
         end
         result.groups[#result.groups + 1] = {
             key = grp.key, label = grp.label,
             equippedLink = eqLink, equippedScore = eqLink and eqScore or nil,
-            picks = picks, upgrades = upgrades,
+            picks = picks, upgrades = upgrades, beyond = beyond,
         }
       end
     end
     return result
+end
+
+---------------------------------------------------------------------------
+-- Gearing path (max level): where to go for upgrades now, and what opens next. 5-man dungeons are
+-- in reach from the start; raids join as your average item level gets to them (Bis.lua).
+---------------------------------------------------------------------------
+local PATH_PLACES = 4
+
+-- nil below max level (or with the setting off); else { ilvl, places = { { inst, count, gain, ups } }
+-- (best first), next = { inst, entry } or nil (every raid in reach) }. A place's gain adds up the
+-- best upgrade it has for each slot; count is how many upgrades it has; ups lists them, best first.
+function ns:GearingPath()
+    local rec = self:BuildRecommendations()
+    local ilvl = rec.reach
+    if not ilvl then return nil end
+    local places = {}
+    for _, inst in ipairs(self:InstanceIndex().list) do
+        local entry = inst.raid and self:RaidEntry(inst)
+        if not inst.raid or (entry and entry <= ilvl) then
+            local gain, seen, ups = 0, {}, {}
+            for _, g in ipairs(rec.groups) do
+                local best = 0
+                for _, p in ipairs(g.upgrades) do
+                    if inst.items[p.id] then
+                        if not seen[p.id] then seen[p.id] = true; ups[#ups + 1] = p end
+                        if p.delta > best then best = p.delta end
+                    end
+                end
+                gain = gain + best
+            end
+            if #ups > 0 then
+                table.sort(ups, function(a, b) return a.delta > b.delta end)
+                places[#places + 1] = { inst = inst, count = #ups, gain = gain, ups = ups }
+            end
+        end
+    end
+    table.sort(places, function(a, b)
+        if a.gain ~= b.gain then return a.gain > b.gain end
+        return a.inst.name < b.inst.name
+    end)
+    for i = #places, PATH_PLACES + 1, -1 do places[i] = nil end
+    local nextRaid, open = nil, 0
+    for _, step in ipairs(self:RaidSteps()) do
+        if step.entry > ilvl then nextRaid = step break end
+        open = open + 1
+    end
+    return { ilvl = ilvl, places = places, next = nextRaid, raidsOpen = open }
 end

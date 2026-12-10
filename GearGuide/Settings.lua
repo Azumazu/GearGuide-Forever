@@ -491,6 +491,12 @@ function ns:CreateSettingsPanel(parent)
     panel.ahead = stepper("Levels above your level", function() return GearGuideDB.levelAhead or 3 end,
         function(v) ns:SetLevelRange(nil, v) end, 0, MAX_LEVEL_AHEAD, 1, lv,
         "Also list upgrades you can't wear yet, up to this many levels ahead (things to aim for).")
+    panel.reach = check("At max level: only content your gear is ready for",
+        function() return GearGuideDB.reachFilter ~= false end,
+        function(on) GearGuideDB.reachFilter = on and true or false; ns:RequestRefresh() end,
+        "Recommends gear from 5-man dungeons first and adds each raid when your average item level gets "
+        .. "close to its loot's (Molten Core about 58, Naxxramas about 75). The Recommended tab's Gearing "
+        .. "path shows where your upgrades are and which raid is next. Off: gear from every raid.")
     panel.quality = dropdown("Lowest quality recommended", QUALITY_ITEMS,
         function() return tonumber(GearGuideDB.minQuality) or 2 end,
         function(v) ns:SetMinQuality(v) end,
@@ -537,7 +543,7 @@ function ns:CreateSettingsPanel(parent)
     ---------------------------------------------------------------------------
     pg = newPage("tooltips", "Tooltips")
 
-    section("Item tooltips", "upgrade numbers and best in slot")
+    section("Item tooltips", "upgrade numbers, best in slot and enchants")
     panel.iconBadges = check("Upgrade numbers on items",
         function() return GearGuideDB.iconBadges ~= false end,
         function(on) ns.Badges.SetEnabled(on) end,
@@ -562,7 +568,30 @@ function ns:CreateSettingsPanel(parent)
         function(on) GearGuideDB.tipAH = on and true or false end,
         "Tooltips of tradeable items show the lowest buyout you've seen at the auction house on this realm, "
         .. "and how long ago: \"Auction house: 12g 50s (2 h ago)\". What the auction house shows you is "
-        .. "saved; the \"GearGuide: scan prices\" button above it reads every auction at once.")
+        .. "saved; the \"GearGuide: scan prices\" button above it reads every auction at once. With another "
+        .. "price addon loaded (Auctionator, TSM...) its price is the one on tooltips.")
+    panel.ahAutoScan = check("Scan the auction house when it opens",
+        function() return GearGuideDB.ahAutoScan ~= false end,
+        function(on) GearGuideDB.ahAutoScan = on and true or false end,
+        "Opening the auction house reads every auction once, at most every 15 minutes (the game's limit), "
+        .. "so prices stay fresh without the button. Not while another price addon is loaded: it may want "
+        .. "that scan for itself.")
+    panel.tipEnchant = check("Best enchants",
+        function() return GearGuideDB.tipEnchant ~= false end,
+        function(on) GearGuideDB.tipEnchant = on and true or false end,
+        "Gear you can use names its best enchant for your spec and what it adds: \"Best enchant: "
+        .. "Weapon - Crusader (+29.5)\". Formulas, armor kits, Arcanums and other enhancement items name "
+        .. "the specs they're the best enchant for at level 60.")
+    panel.enchantMarks = check("Missing-enchant marks",
+        function() return ns:EnchantMarksEnabled() end,
+        function(on)
+            GearGuideDB.enchantMarks = on and true or false
+            if ns.UpdateEnchantMarks then pcall(ns.UpdateEnchantMarks, ns) end
+            if ns.RefreshMini then pcall(ns.RefreshMini, ns) end
+        end,
+        "A small enchanting icon on the character window's slots: red edge when the piece has no enchant, "
+        .. "yellow when a much better one exists for your spec. The mini tracker lists them too. Hover the "
+        .. "piece for the best enchant.")
     do  -- Forget a character (deleted, or not played any more)
         local FORGET_ALL = "\001all"
         local function items()
