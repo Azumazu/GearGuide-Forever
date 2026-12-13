@@ -497,6 +497,11 @@ function ns:CreateSettingsPanel(parent)
         "Recommends gear from 5-man dungeons first and adds each raid when your average item level gets "
         .. "close to its loot's (Molten Core about 58, Naxxramas about 75). The Recommended tab's Gearing "
         .. "path shows where your upgrades are and which raid is next. Off: gear from every raid.")
+    panel.levelPath = check("Below max level: dungeons for your level",
+        function() return GearGuideDB.levelPath ~= false end,
+        function(on) GearGuideDB.levelPath = on and true or false; ns:RequestRefresh() end,
+        "The Recommended tab starts with the 5-man dungeons that fit your level and item level, ranked "
+        .. "by the upgrades they have for you. Good gear lets you aim a few levels higher.")
     panel.quality = dropdown("Lowest quality recommended", QUALITY_ITEMS,
         function() return tonumber(GearGuideDB.minQuality) or 2 end,
         function(v) ns:SetMinQuality(v) end,

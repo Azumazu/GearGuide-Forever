@@ -670,12 +670,19 @@ local function buildRecommendedRows()
     -- for you, and the next raid with the item level it takes (Recommend.lua).
     local path = ns.GearingPath and ns:GearingPath()
     if path then
-        rows[#rows + 1] = { kind = "header", path = true, label = "Gearing path", ilvl = path.ilvl }
+        rows[#rows + 1] = { kind = "header", path = true, ilvl = path.ilvl,
+            label = path.leveling and "Dungeons for your level" or "Gearing path" }
         for _, p in ipairs(path.places) do
             rows[#rows + 1] = { kind = "place", inst = p.inst, count = p.count, gain = p.gain, ups = p.ups }
         end
         if #path.places == 0 then
-            rows[#rows + 1] = { kind = "note", text = "No upgrades left in the dungeons and raids your gear is ready for" }
+            rows[#rows + 1] = { kind = "note", text = path.leveling
+                and "No upgrades for you in the dungeons that fit your level"
+                or "No upgrades left in the dungeons and raids your gear is ready for" }
+        end
+        if path.nextDungeon then
+            local d = path.nextDungeon
+            rows[#rows + 1] = { kind = "note", text = string.format("Next: %s (levels %d-%d)", d.name, d.minL, d.maxL) }
         end
         if path.next then
             rows[#rows + 1] = { kind = "note", text = string.format("Next: %s at item level %d (yours: %d)%s",

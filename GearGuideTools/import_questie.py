@@ -989,6 +989,10 @@ def merge_sources(items: dict[int, dict], questie_path: Path, chances: dict | No
                 for k, v in s.items():
                     if v not in (None, "") and old.get(k) in (None, ""):
                         old[k] = v
+                # Questie's area ID beats a zone name learned in game ("Stratholme"): the addon
+                # tells dungeons and raids apart by area ID.
+                if isinstance(s.get("z"), int) and isinstance(old.get("z"), str):
+                    old["z"] = s["z"]
         fresh = [s for s in new if (s.get("t"), s.get("n")) not in known]
         if fresh:
             have.extend(fresh)

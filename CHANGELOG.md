@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.22.0 (2026-12-13)
+
+### New
+
+- Dungeons for your level: below level 60 the Recommended tab starts with up to 4 5-man dungeons that fit your level and item level, ranked by the upgrades they have for you. Good gear lets you aim up to 5 levels higher, weak gear keeps you at your level. A "Next:" line names the next dungeon and its levels. Settings > Recommendations turns it off.
+
+### Fixes
+
+- Alt upgrades: logging out no longer wipes the gear saved for that character, so "Also an upgrade for" compares against what your other characters really wear. A character saved with no gear is left out until you next log in on it.
+- Dungeon loot learned from other players no longer replaces the shipped dungeon location, which hid some dungeon drops (Idol of Brutality from Stratholme) from dungeon rankings.
+
+### Database
+
+Item database rebuilt from client build 71346: 15066 gear items.
+- Changed 39: Tanned Leather Pants (845), Dull Heater Shield (1201), Large Round Shield (2129), Tarnished Chain Vest (2379), Tarnished Chain Belt (2380), Tarnished Chain Leggings (2381), Tarnished Chain Boots (2383), Tarnished Chain Bracers (2384), Tarnished Chain Gloves (2385), Light Mail Armor (2392), Light Mail Belt (2393), Light Mail Leggings (2394), Light Mail Boots (2395), Light Mail Bracers (2396), Light Mail Gloves (2397), and 24 more
+- 69 new item sources
+- Vendor prices for 3 items (cmangos classic-db; prices seen in game take priority)
+
 ## 0.21.0 (2026-12-10)
 
 ### New

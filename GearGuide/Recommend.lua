@@ -287,6 +287,26 @@ function ns:ReachLevel(level)
     return self:PlayerItemLevel()
 end
 
+-- Below max level: how far above your level the dungeons for you go (Recommended tab). Gear at
+-- level L is about item level L + 5; every 2 item levels you're ahead of that (or behind) lets you
+-- try a dungeon one level higher (or lower): 0 to 5 levels above yours. nil at max level, or with
+-- the setting off.
+local LEVEL_GEAR_LEAD = 5
+local PATH_LOOT_LEVELS = 3   -- a dungeon's loot counts up to this many levels past its reach
+local function levelAhead(level, ilvl)
+    local lead = math.floor((ilvl - (level + LEVEL_GEAR_LEAD)) / 2)
+    return 2 + math.max(-2, math.min(3, lead))
+end
+ns.PathLevelAhead = levelAhead  -- (tests)
+
+function ns:LevelingReach(level)
+    if GearGuideDB.levelPath == false then return nil end
+    level = level or ns.Plain(UnitLevel("player")) or 1
+    local max = (GetMaxPlayerLevel and ns.Plain(GetMaxPlayerLevel())) or 60
+    if level >= max then return nil end
+    return level + levelAhead(level, self:PlayerItemLevel())
+end
+
 -- One recommendation pass walks the whole item database (~11.7k items), and several places read
 -- it (Recommended tab, mini tracker, zone picks, creature tooltips, gear pop-ups). The result is
 -- cached until something it depends on changes: RequestRefresh (gear, level, spec, settings,
@@ -313,6 +333,11 @@ function buildRecommendations(self)
     local maxL = level + GearGuideDB.levelAhead
     local setup = self:WeaponSetup(ctx.class, ctx.spec, level)
     local reach = self:ReachLevel(level)  -- nil: every source counts
+    -- Below max level the dungeons for your level (GearingPath) are judged by their loot up to the
+    -- levels you can aim for: those items are kept apart ("ahead"), out of the picks.
+    local listedMax = maxL
+    local pathTop = self:LevelingReach(level)
+    if pathTop then maxL = math.max(maxL, pathTop + PATH_LOOT_LEVELS) end
 
     local buckets = {}
     for _, id in ipairs(self:AllItemIds()) do
@@ -338,13 +363,14 @@ function buildRecommendations(self)
                     -- beyond: from content your gear isn't ready for yet (only the zone view uses it:
                     -- inside that raid, its loot is right there)
                     list[#list + 1] = { id = id, item = item, score = score, armorOk = armorOk,
-                        beyond = reach and self:ItemReach(id, item) > reach or nil }
+                        beyond = reach and self:ItemReach(id, item) > reach or nil,
+                        ahead = eff > listedMax or nil }
                 end
             end
         end
     end
 
-    local result = { minL = minL, maxL = maxL, groups = {}, setup = setup, reach = reach }
+    local result = { minL = minL, maxL = listedMax, groups = {}, setup = setup, reach = reach }
     for _, grp in ipairs(ns.SLOT_GROUPS) do
       if not (grp.key == "OFFHAND" and NO_OFFHAND[setup]) then
         -- Baseline is the weakest equipped slot of the group, so a ring that beats
@@ -365,11 +391,13 @@ function buildRecommendations(self)
         for _, p in ipairs(list) do
             if p.armorOk and not equippedIds[p.id] then anyBestArmor = true break end
         end
-        local picks, upgrades, beyond = {}, {}, {}
+        local picks, upgrades, beyond, ahead = {}, {}, {}, {}
         for _, p in ipairs(list) do
             if not equippedIds[p.id] and (p.armorOk or not anyBestArmor) then
                 p.delta = p.score - eqScore
-                if p.beyond then
+                if p.ahead then
+                    if p.delta > 0 then ahead[#ahead + 1] = p end
+                elseif p.beyond then
                     if p.delta > 0 then beyond[#beyond + 1] = p end
                 else
                     if #picks < PICKS_PER_SLOT then picks[#picks + 1] = p end
@@ -380,7 +408,7 @@ function buildRecommendations(self)
         result.groups[#result.groups + 1] = {
             key = grp.key, label = grp.label,
             equippedLink = eqLink, equippedScore = eqLink and eqScore or nil,
-            picks = picks, upgrades = upgrades, beyond = beyond,
+            picks = picks, upgrades = upgrades, beyond = beyond, ahead = ahead,
         }
       end
     end
@@ -396,36 +424,67 @@ local PATH_PLACES = 4
 -- nil below max level (or with the setting off); else { ilvl, places = { { inst, count, gain, ups } }
 -- (best first), next = { inst, entry } or nil (every raid in reach) }. A place's gain adds up the
 -- best upgrade it has for each slot; count is how many upgrades it has; ups lists them, best first.
-function ns:GearingPath()
-    local rec = self:BuildRecommendations()
-    local ilvl = rec.reach
-    if not ilvl then return nil end
-    local places = {}
-    for _, inst in ipairs(self:InstanceIndex().list) do
-        local entry = inst.raid and self:RaidEntry(inst)
-        if not inst.raid or (entry and entry <= ilvl) then
-            local gain, seen, ups = 0, {}, {}
-            for _, g in ipairs(rec.groups) do
-                local best = 0
-                for _, p in ipairs(g.upgrades) do
-                    if inst.items[p.id] then
-                        if not seen[p.id] then seen[p.id] = true; ups[#ups + 1] = p end
-                        if p.delta > best then best = p.delta end
-                    end
+-- withAhead: also loot above the listed level range (leveling: what the dungeon drops for you).
+local function placeFor(inst, rec, withAhead)
+    local gain, seen, ups = 0, {}, {}
+    for _, g in ipairs(rec.groups) do
+        local best = 0
+        for _, list in ipairs({ g.upgrades, withAhead and g.ahead or {} }) do
+            for _, p in ipairs(list) do
+                if inst.items[p.id] then
+                    if not seen[p.id] then seen[p.id] = true; ups[#ups + 1] = p end
+                    if p.delta > best then best = p.delta end
                 end
-                gain = gain + best
-            end
-            if #ups > 0 then
-                table.sort(ups, function(a, b) return a.delta > b.delta end)
-                places[#places + 1] = { inst = inst, count = #ups, gain = gain, ups = ups }
             end
         end
+        gain = gain + best
     end
+    if #ups == 0 then return nil end
+    table.sort(ups, function(a, b) return a.delta > b.delta end)
+    return { inst = inst, count = #ups, gain = gain, ups = ups }
+end
+
+local function bestFirst(places)
     table.sort(places, function(a, b)
         if a.gain ~= b.gain then return a.gain > b.gain end
         return a.inst.name < b.inst.name
     end)
     for i = #places, PATH_PLACES + 1, -1 do places[i] = nil end
+    return places
+end
+
+-- Leveling: { leveling = true, ilvl, level, top, places, nextDungeon = inst or nil }. 5-man
+-- dungeons from a level below yours up to `top` (LevelingReach).
+local function levelingPath(self, rec)
+    local level = ns.Plain(UnitLevel("player")) or 1
+    local top = self:LevelingReach(level)
+    if not top then return nil end
+    local places, nextDungeon = {}, nil
+    for _, inst in ipairs(self:InstanceIndex().list) do
+        if not inst.raid and inst.minL and inst.maxL then
+            if inst.minL <= top and inst.maxL >= level - 1 then
+                places[#places + 1] = placeFor(inst, rec, true)
+            elseif inst.minL > top and (not nextDungeon or inst.minL < nextDungeon.minL) then
+                nextDungeon = inst
+            end
+        end
+    end
+    return { leveling = true, ilvl = self:PlayerItemLevel(), level = level, top = top,
+        places = bestFirst(places), nextDungeon = nextDungeon }
+end
+
+function ns:GearingPath()
+    local rec = self:BuildRecommendations()
+    local ilvl = rec.reach
+    if not ilvl then return levelingPath(self, rec) end
+    local places = {}
+    for _, inst in ipairs(self:InstanceIndex().list) do
+        local entry = inst.raid and self:RaidEntry(inst)
+        if not inst.raid or (entry and entry <= ilvl) then
+            places[#places + 1] = placeFor(inst, rec)
+        end
+    end
+    bestFirst(places)
     local nextRaid, open = nil, 0
     for _, step in ipairs(self:RaidSteps()) do
         if step.entry > ilvl then nextRaid = step break end

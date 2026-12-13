@@ -31,11 +31,15 @@ local gainCache = {}  -- [link .. "\001" .. key] = gain or false; cleared when a
 function ns:SaveAlt()
     local key = myKey()
     if not key or not GearGuideDB then return end
-    local links = {}
+    local links, any = {}, false
     for _, slot in ipairs(ns.SIM_SLOTS or {}) do
         local link = ns.SimItemString and ns.SimItemString(GetInventoryItemLink("player", slot))
-        if link then links[slot] = link end
+        if link then links[slot] = link; any = true end
     end
+    -- At logout the game has already emptied the inventory: a read with no gear at all keeps the
+    -- gear remembered earlier in the session instead of wiping it.
+    local old = alts()[key]
+    if not any and type(old) == "table" and type(old.links) == "table" then links = old.links end
     alts()[key] = {
         name = Plain(UnitName("player")), realm = realm(), faction = faction(),
         class = self:GetPlayerClass(), spec = self:GetPlayerSpec(),
@@ -69,14 +73,18 @@ function ns:AltGains(link)
     if not (item and item.eq and ns.EQUIPLOC_GROUP[item.eq]) then return {} end
     local out = {}
     for _, a in ipairs(self:AltList()) do
-        local ck = link .. "\001" .. a.key
-        local gain = gainCache[ck]
-        if gain == nil then
-            local ok, g = pcall(ns.Party.Gain, item, a.alt.class, a.alt.spec, a.alt.level, a.alt.links)
-            gain = (ok and g and g > 0.05) and g or false
-            gainCache[ck] = gain
+        -- No gear on record (saved by an older version at logout): every item would look like an
+        -- upgrade, so the character is left out until its next login saves what it wears.
+        if type(a.alt.links) == "table" and next(a.alt.links) ~= nil then
+            local ck = link .. "\001" .. a.key
+            local gain = gainCache[ck]
+            if gain == nil then
+                local ok, g = pcall(ns.Party.Gain, item, a.alt.class, a.alt.spec, a.alt.level, a.alt.links)
+                gain = (ok and g and g > 0.05) and g or false
+                gainCache[ck] = gain
+            end
+            if gain then out[#out + 1] = { name = a.name, class = a.class, gain = gain } end
         end
-        if gain then out[#out + 1] = { name = a.name, class = a.class, gain = gain } end
     end
     table.sort(out, function(x, y) return x.gain > y.gain end)
     return out
