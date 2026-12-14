@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.22.1 (2026-12-13)
+
+### Changes
+
+- Creature tooltips in dungeons and raids: the game hides which creature you're hovering there, so GearGuide now lists that instance's upgrades for you, each with the boss or creature that drops it. Boss loot comes first, grouped by boss, trash drops after. The list shows on every creature in the instance.
+- Healer gear for healers: Holy Paladins (and every healer spec) are no longer recommended tank and damage gear. Gear with strength, agility, attack power, hit, expertise, defense or avoidance only counts for a healer when it also has +healing, or when a slot has no healer gear at all. Healer mail and cloth now come before tank plate. The same rule applies to the Build Simulator, BiS lists and the Gear Browser. While leveling, Holy no longer values strength and weapon damage.
+
+### Fixes
+
+- Shields and off-hands with a two-hander: with a two-hander equipped, every shield and off-hand counted as an upgrade over the empty off-hand slot. Now an off-hand (or a one-hander, for specs that pair it with one) is compared with half your two-hander, and a two-hander with your main and off hand together. This applies to tooltips, icon badges, the Recommended tab, favorites, the item details and alt upgrades.
+- "BiS build error: script ran too long": the background BiS build now spreads its first pass over many frames.
+- Smoother play on busy realms: sources shared by other players are applied together every 10 seconds (and not in combat) instead of rebuilding lists and indexes on every message, a frame hitch each time. The Gear Browser's Content filter keeps using the last BiS tables while they're rebuilt in the background instead of redoing them in one frame.
+
+### Database
+
+Item database rebuilt from client build 71346: 15066 gear items.
+- Changed 7: Maul (924), Flail (925), Long Staff (928), Mining Pick (2901), Small Throwing Knife (2947), Blacksmith Hammer (5956), Satchel of Copper Bombs (285275)
+- 36 new item sources
+
 ## 0.22.0 (2026-12-13)
 
 ### New

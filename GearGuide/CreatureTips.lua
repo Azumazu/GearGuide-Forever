@@ -223,9 +223,29 @@ function ns:FilterCreatureDrops(drops, vendor)
     return out
 end
 
+-- /gg dev tips: what the mouseover unit's other facts read as (a value, "secret" or nil), to find
+-- one a dungeon still lets addons see.
+local function probe(label, fn, ...)
+    local ok, v = pcall(fn, ...)
+    if not ok then return label .. " error" end
+    if v ~= nil and issecretvalue and issecretvalue(v) then return label .. " secret" end
+    return label .. " " .. tostring(v)
+end
+local function traceProbes()
+    local u = "mouseover"
+    local plate = C_NamePlate and C_NamePlate.GetNamePlateForUnit
+    ns.Print("  probes: " .. table.concat({
+        probe("name", UnitName, u), probe("guid", UnitGUID, u), probe("level", UnitLevel, u),
+        probe("class", UnitClassification, u), probe("type", UnitCreatureType, u),
+        probe("family", UnitCreatureFamily, u), probe("mark", GetRaidTargetIndex, u),
+        probe("hpmax", UnitHealthMax, u), probe("plate", function() return plate and plate(u) and true end),
+    }, ", "))
+end
+
 -- Who the unit tooltip is about: name, or nil for players and unknown units. Dungeons can hide
 -- unit data from addons (secret values): then the tooltip's own data and first line, and the
--- GUID's kind ("Player-..."/"Creature-...") stand in.
+-- GUID's kind ("Player-..."/"Creature-...") stand in. Second result: true when nothing about the
+-- unit could be read (a creature in a dungeon: players' names stay readable there).
 local function tipCreature(tip, data)
     local Plain = ns.Plain
     local name, unit = tip:GetUnit()
@@ -248,7 +268,9 @@ local function tipCreature(tip, data)
     if ns.tipTrace then
         ns.Print(string.format("unit tip: name %s, unit %s, player %s, GUID %s", tostring(name), tostring(unit),
             tostring(player), guid or "hidden"))
+        pcall(traceProbes)
     end
+    if (type(name) ~= "string" or name == "") and player == nil and not guid then return nil, true end
     if type(name) ~= "string" or name == "" or player == true then return nil end
     return name  -- player == nil (hidden): a player named like a creature is very unlikely
 end
@@ -257,9 +279,14 @@ local addList  -- (below)
 -- resize: old clients only (OnTooltipSetUnit comes after the tooltip sized itself). Post-calls run
 -- before the game shows and sizes the tooltip, so they never call tip:Show(): that would run the
 -- unit tooltip's own code (health bar...) from GearGuide, and its secret values then raise errors.
+local addInstanceList  -- (below)
 local function addDrops(tip, data, resize)
     if not (GearGuideDB and GearGuideDB.creatureTips) or not tip.GetUnit then return end
-    local name = tipCreature(tip, data)
+    local name, hidden = tipCreature(tip, data)
+    if hidden then
+        if addInstanceList(tip) and resize then tip:Show() end
+        return
+    end
     if not name then return end
     local drops, wares = cachedDrops(name), cachedDrops(name, true)
     if #drops == 0 and #wares == 0 then return end
@@ -317,6 +344,116 @@ function addList(tip, drops, fixedTitle)
     if #drops > MAX_LINES then
         tip:AddLine(string.format("  +%d more", #drops - MAX_LINES), 0.5, 0.5, 0.5)
     end
+end
+
+-- A creature the game hides from addons (inside dungeons and raids): its own drops can't be found,
+-- so the tooltip lists this instance's upgrades for you instead, each with who drops it. Worked
+-- out once per instance and recommendation pass (tooltips redraw often).
+local BOSS_CHANCE, BOSS_ITEMS = 5, 3  -- a boss: a gear drop at this % or more; with no chance known
+                                     -- (learned in game), this many gear drops here
+
+-- The bosses of an instance, from its loot: { [creature name] = true }. Boss loot drops at 5% and
+-- more, trash drops at around 1%; creatures only known from loot seen in game (new dungeons) have
+-- no chances, and count as bosses when they drop several pieces.
+local function instanceBosses(zone)
+    local index = ns:InstanceIndex()
+    local inst = index.find and index.find(zone)
+    local count, best, bosses = {}, {}, {}
+    for id in pairs(inst and inst.items or {}) do
+        local item = ns:GetItem(id)
+        if item and ns.EQUIPLOC_GROUP[item.eq] then
+            local seen = {}
+            for _, src in ipairs(ns:GetSources(id)) do
+                -- (loot credited to the instance itself, its creature unknown, isn't a boss)
+                if src.t == "drop" and src.k ~= "object" and src.n and src.n ~= zone and not seen[src.n]
+                    and ns.SourceInZone(src, zone, nil, true) then
+                    seen[src.n] = true
+                    count[src.n] = (count[src.n] or 0) + 1
+                    if src.dc then best[src.n] = math.max(best[src.n] or 0, src.dc) end
+                end
+            end
+        end
+    end
+    -- Small dungeons: bosses drop at 30-95%, their trash's blues at 5-7%. The bar rises with the
+    -- best chance here (up to 10%); raids, whose bosses drop at 10-20%, keep 5%.
+    local top = 0
+    for _, b in pairs(best) do top = math.max(top, b) end
+    local bar = math.max(BOSS_CHANCE, math.min(top / 8, 10))
+    for name, n in pairs(count) do
+        if best[name] then
+            if best[name] >= bar then bosses[name] = true end
+        elseif n >= BOSS_ITEMS then
+            bosses[name] = true
+        end
+    end
+    return bosses
+end
+ns.InstanceBosses = instanceBosses  -- (tests)
+
+-- Boss loot first, each boss's pieces together (the boss with the best upgrade first; favorites
+-- first within a boss), then the rest, best upgrade first. Sorts a copy.
+local function bossesFirst(list, bosses)
+    local bestOf = {}
+    for _, p in ipairs(list) do
+        local who = p.zoneSource and p.zoneSource.n
+        if who and bosses[who] then bestOf[who] = math.max(bestOf[who] or -math.huge, p.delta or 0) end
+    end
+    local function boss(p) local who = p.zoneSource and p.zoneSource.n; return who and bosses[who] and who or nil end
+    local out = {}
+    for i, p in ipairs(list) do out[i] = p end
+    table.sort(out, function(a, b)
+        local ba, bb = boss(a), boss(b)
+        if (ba and 0 or 1) ~= (bb and 0 or 1) then return ba ~= nil end
+        if ba and ba ~= bb then
+            if bestOf[ba] ~= bestOf[bb] then return bestOf[ba] > bestOf[bb] end
+            return ba < bb
+        end
+        if (a.favorite and 1 or 0) ~= (b.favorite and 1 or 0) then return a.favorite == true end
+        if (a.delta or 0) ~= (b.delta or 0) then return (a.delta or 0) > (b.delta or 0) end
+        return a.id < b.id
+    end)
+    return out
+end
+ns.BossesFirst = bossesFirst  -- (tests)
+
+local instCache, instKey  -- the instance's upgrades, boss loot first (redone on new data)
+function addInstanceList(tip)
+    local _, _, inInstance = ns:CurrentZone()
+    if not inInstance then return false end
+    local rec = ns:BuildRecommendations()
+    local zone = ns:CurrentZone()
+    local key = tostring(rec) .. "|" .. zone .. "|" .. tostring(GearGuideDB.tipDrops and GearGuideDB.tipDrops.show)
+    if instKey ~= key then
+        local favOnly = (GearGuideDB.tipDrops or {}).show == "favorites"
+        local picks = ns:GetZonePicks(40)
+        local list = {}
+        for _, p in ipairs(picks) do
+            if (p.favorite or (not favOnly and (p.delta or 0) > 0)) and not p.chestOnly then list[#list + 1] = p end
+        end
+        instCache, instKey = bossesFirst(list, instanceBosses(zone)), key
+    end
+    if #instCache == 0 then return false end
+    local class = ns:GetPlayerClass()
+    tip:AddLine(" ")
+    tip:AddLine("GearGuide - upgrades in " .. zone, 1, 0.82, 0)
+    local shown = math.min(#instCache, MAX_LINES)
+    for i = 1, shown do
+        local p = instCache[i]
+        local item = p.item or ns:GetItem(p.id) or {}
+        local icon = ns.ItemIcon(p.id)
+        local left = (icon and ("|T" .. icon .. ":14:14|t ") or "")
+            .. ns.QualityHex(item.q or 1) .. (item.n or ("item " .. p.id)) .. "|r"
+        local mark = ns:CompletionMarkup(p.id, class)
+        if mark ~= "" then left = left .. " " .. mark end
+        if p.favorite then left = left .. " |cffffd100*|r" end
+        if (p.delta or 0) > 0 then left = left .. " " .. ns.Skin:Hex("upgrade") .. string.format("+%.1f|r", p.delta) end
+        tip:AddDoubleLine("  " .. left, p.zoneSource and p.zoneSource.n or "", 1, 1, 1, 0.6, 0.6, 0.6)
+    end
+    if #instCache > MAX_LINES then
+        tip:AddLine(string.format("  +%d more", #instCache - MAX_LINES), 0.5, 0.5, 0.5)
+    end
+    tip:AddLine("  The game hides which creature this is in instances", 0.5, 0.5, 0.5)
+    return true
 end
 
 function ns:EnableCreatureTips()

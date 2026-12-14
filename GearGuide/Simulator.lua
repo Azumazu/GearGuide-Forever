@@ -798,7 +798,7 @@ function ns:SimRecommend()
         if not groups or not self:IsUsable(item, class, level) or ns.EffectiveLevel(item) > level
             or not ns.WeaponTypeAllowed(item, class, ctx.spec, level) then return end
         local score = self:Score(item, weights, ctx)
-        local statsOk, armorOk = self:IsSuitable(item, weights, ctx, score)
+        local statsOk, armorOk, roleOk = self:IsSuitable(item, weights, ctx, score)
         if not statsOk or score <= 0 then return end
         -- What the item adds toward each cap, and its score without those stats.
         local toward, free = {}, score
@@ -810,7 +810,7 @@ function ns:SimRecommend()
         for _, g in ipairs(groups) do
             buckets[g] = buckets[g] or {}
             table.insert(buckets[g], { id = id, item = item, link = link, score = score, free = free,
-                toward = toward, armorOk = armorOk, worn = worn })
+                toward = toward, armorOk = armorOk, roleOk = roleOk or worn, worn = worn })
         end
     end
     for _, id in ipairs(self:AllItemIds()) do
@@ -826,8 +826,8 @@ function ns:SimRecommend()
         end
     end
 
-    -- Best first (worn wins a tie: same item, keeps its bonus); best armor type only, unless the
-    -- slot has nothing of that type (low levels).
+    -- Best first (worn wins a tie: same item, keeps its bonus); gear for your role only (healers:
+    -- healer gear), then best armor type only, each unless the slot has none of it (low levels).
     local function ranked(group)
         local list = buckets[group] or {}
         table.sort(list, function(a, b)
@@ -835,6 +835,14 @@ function ns:SimRecommend()
             if a.worn ~= b.worn then return a.worn end
             return a.id < b.id
         end)
+        for _, c in ipairs(list) do
+            if c.roleOk then
+                local out = {}
+                for _, d in ipairs(list) do if d.roleOk then out[#out + 1] = d end end
+                list = out
+                break
+            end
+        end
         for _, c in ipairs(list) do
             if c.armorOk then
                 local out = {}

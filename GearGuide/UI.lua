@@ -705,7 +705,8 @@ local function buildRecommendedRows()
                 local score = ns:Score(item, weights, ctx)
                 local key = ns.EQUIPLOC_GROUP[item.eq]
                 favRows[#favRows + 1] = { kind = "item", id = id, item = item, score = score,
-                    delta = key and (score - (eqScore[key] or 0)) or nil, class = class }
+                    delta = key and (score - (ns.HandBaseline(key, item.eq, rec.hands, rec.setup) or eqScore[key] or 0))
+                        or nil, class = class }
             end
         end
         rows[#rows + 1] = { kind = "header", fav = true, label = "Favorites", count = #favs }
@@ -771,9 +772,9 @@ local function bestPerSlot(rows, tierKey, class, spec, weights, ctx)
     for _, r in ipairs(rows) do
         local item = r.item
         r.score = ns:Score(item, weights, ctx60)
-        local statsOk, armorOk = ns:IsSuitable(item, weights, ctx60, r.score)
+        local statsOk, armorOk, roleOk = ns:IsSuitable(item, weights, ctx60, r.score)
         local bis = ns:IsBisFor(r.id, tierKey, class, spec)
-        if bis or (r.score > 0 and statsOk and armorOk and ns.WeaponTypeAllowed(item, class, spec, 60)) then
+        if bis or (r.score > 0 and statsOk and armorOk and roleOk and ns.WeaponTypeAllowed(item, class, spec, 60)) then
             r.bis = bis or nil
             local g = ns.EQUIPLOC_GROUP[item.eq] or "?"
             bySlot[g] = bySlot[g] or {}
@@ -1064,6 +1065,19 @@ local function equippedBaseline(id, item, weights, ctx)
         local s = eItem and ns:Score(eItem, weights, ctx) or 0
         if base == nil or s < base then base, baseLink = s, link end
     end
+    -- A two-hander and an off-hand don't compare slot by slot (ns.HandBaseline).
+    if (key == "MAINHAND" or key == "OFFHAND") and not isEquipped then
+        local main, mainLink = ns:ItemForSlot(16)
+        local off = ns:ItemForSlot(17)
+        local hands = { main = main and ns:Score(main, weights, ctx) or 0, off = off and ns:Score(off, weights, ctx) or 0,
+            twoHand = main ~= nil and main.eq == "INVTYPE_2HWEAPON" }
+        local hb = ns.HandBaseline(key, item.eq, hands, ns:WeaponSetup())
+        if hb then
+            local how = item.eq == "INVTYPE_2HWEAPON" and (off and "main and off hand" or nil)
+                or (hb < hands.main and "half of your two-hander" or nil)
+            return hb, mainLink, false, how
+        end
+    end
     return base, baseLink, isEquipped
 end
 
@@ -1153,12 +1167,13 @@ function updateDetail()
         small, "textDim", 10)
     bodyAdd(string.format("%.1f", score), hdr, "accent", 1)
     if class == ns:GetPlayerClass() then
-        local base, baseLink, isEquipped = equippedBaseline(id, item, weights, ctx)
+        local base, baseLink, isEquipped, how = equippedBaseline(id, item, weights, ctx)
         if isEquipped then
             bodyAdd("Currently equipped", small, "done", 2)
         elseif base then
             bodyAdd(scoreText(score, score - base):gsub("^%S+ ", "") .. " vs. equipped", small, "text", 2)
-            bodyAdd(baseLink and ("Equipped: " .. baseLink .. " (" .. string.format("%.1f", base) .. ")")
+            bodyAdd(baseLink and ("Equipped: " .. baseLink .. " (" .. string.format("%.1f", base)
+                .. (how and (", " .. how) or "") .. ")")
                 or "Nothing equipped in this slot", small, "textDim", 1, 0)
         end
     else

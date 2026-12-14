@@ -161,17 +161,24 @@ function Party.Gain(item, class, specKey, level, links)
     if not item or not item.eq then return nil end
     if (item.rl or 0) > (level or 1) or not ns:IsUsable(item, class, level) then return nil end
     if not ns.WeaponTypeAllowed(item, class, specKey, level) then return nil end
-    local groups = ns:GroupsForItem(item, ns:WeaponSetup(class, specKey, level))
+    local setup = ns:WeaponSetup(class, specKey, level)
+    local groups = ns:GroupsForItem(item, setup)
     if not groups then return nil end
     local weights, ctx = context(class, specKey, level)
     ctx.wornSets = ns.SetCounts and ns:SetCounts(links) or nil  -- set bonuses from what they wear
     local score = ns:Score(item, weights, ctx)
     if score <= 0 then return nil end
+    local hands
+    if ns.HandBaseline and (groups[1] == "MAINHAND" or groups[1] == "OFFHAND") then
+        local main, off = wornItem(links[16]), wornItem(links[17])
+        hands = { main = main and ns:Score(main, weights, ctx) or 0, off = off and ns:Score(off, weights, ctx) or 0,
+            twoHand = main ~= nil and main.eq == "INVTYPE_2HWEAPON" }
+    end
     local best
     for _, key in ipairs(groups) do
         local g = ns.SLOT_GROUP_BY_KEY[key]
-        local base
-        for _, slot in ipairs(g and g.inv or {}) do
+        local base = ns.HandBaseline and ns.HandBaseline(key, item.eq, hands, setup)
+        for _, slot in ipairs(base == nil and g and g.inv or {}) do
             local worn = wornItem(links[slot])
             local s = worn and ns:Score(worn, weights, ctx) or 0
             if base == nil or s < base then base = s end

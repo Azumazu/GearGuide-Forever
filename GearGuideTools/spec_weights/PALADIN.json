@@ -27,12 +27,10 @@
       ],
       "leveling": {
         "STA": 0.3,
-        "STR": 0.4,
-        "DPS": 2.0,
         "SPI": 0.6
       },
       "confidence": "medium",
-      "notes": "Guides agree: healing power > intellect > spirit > mp5 (> crit last on wow.gg; the wow.gg beta page swapped mp5 above spirit). SP counts fully for healing so SP = HEAL; Forever healing gear also carries spell power. Priority is guide importance per item budget; MP5 and CRIT are per point / per 1% so numerically bigger than INT/SPI. Forever: Reverence keeps part of spirit regen while casting, so spirit matters more than in classic and Holy no longer relies on crits for mana (crit ranked last, unlike classic Illumination builds). Crit unified across melee/spell so SCRIT = CRIT. INT = 15 mana and spell crit (paladins need the fewest INT per 1%). HASTE not ranked by Holy guides; omitted.",
+      "notes": "Guides agree: healing power > intellect > spirit > mp5 (> crit last on wow.gg; the wow.gg beta page swapped mp5 above spirit). SP counts fully for healing so SP = HEAL; Forever healing gear also carries spell power. Priority is guide importance per item budget; MP5 and CRIT are per point / per 1% so numerically bigger than INT/SPI. Leveling keeps healer stats only (no STR or weapon DPS): players who pick Holy want healing gear, not melee leveling gear. Forever: Reverence keeps part of spirit regen while casting, so spirit matters more than in classic and Holy no longer relies on crits for mana (crit ranked last, unlike classic Illumination builds). Crit unified across melee/spell so SCRIT = CRIT. INT = 15 mana and spell crit (paladins need the fewest INT per 1%). HASTE not ranked by Holy guides; omitted.",
       "sources": [
         {
           "url": "https://wow.gg/guides/wow-forever-holy-paladin",

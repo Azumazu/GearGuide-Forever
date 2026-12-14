@@ -151,9 +151,17 @@ end
 
 -- id -> { PRE = true, MC = true, ... } (every tier a source puts it in) and id -> earliest tier rank.
 local tierSets, tierRank
-local function buildTiers(self)
-    tierSets, tierRank = {}, {}
-    for _, id in ipairs(self:AllItemIds()) do
+-- yield: the async BiS build's coroutine.yield, called every TIER_CHUNK items (reading every
+-- item's sources in one frame can run past the game's script time limit). The tables are
+-- published only when complete, so a lookup during the build never sees half of them.
+local TIER_CHUNK = 300
+local tierEpoch = 0  -- bumped by InvalidateBis: a pass that saw a data change mid-way isn't kept
+local tierBuilt = -1 -- the epoch the published tables are from (older: stale, kept until replaced)
+local function buildTiers(self, yield)
+    local epoch = tierEpoch
+    local sets, ranks = {}, {}
+    for n, id in ipairs(self:AllItemIds()) do
+        if yield and n % TIER_CHUNK == 0 then yield() end
         local item = self:GetItem(id)
         if item and ns.EQUIPLOC_GROUP[item.eq] and not item.hr then  -- hr: PvP rank gear
             local set, rank
@@ -166,22 +174,32 @@ local function buildTiers(self)
                 end
             end)
             if set and self:IsPvPGear(id, item) then set, rank = nil, nil end  -- tiers are PvE content
-            tierSets[id], tierRank[id] = set, rank
+            sets[id], ranks[id] = set, rank
         end
     end
+    if epoch == tierEpoch then tierSets, tierRank, tierBuilt = sets, ranks, epoch end
+    return sets, ranks
+end
+
+-- The tier tables for lookups: the last complete ones, even from before the latest data change
+-- (the background BiS build replaces them; GetBis starts it). Built here only the very first time:
+-- redoing the whole pass in one frame after every shared source would stutter the Gear Browser.
+local function tiers(self)
+    if not tierSets then buildTiers(self)
+    elseif tierBuilt ~= tierEpoch then self:GetBis() end
+    return tierSets, tierRank
 end
 
 -- Set of tiers the item is in ({ PRE = true, MC = true }), or nil. Gear Browser "Content" filter.
 function ns:ItemTiers(id)
-    if not tierSets then buildTiers(self) end
-    return tierSets[id]
+    return (tiers(self))[id]
 end
 
 -- Whether the item counts in a tier, earlier tiers included (a pre-raid piece is still worn in MC
 -- until MC loot beats it). Gear Browser "Content" filter.
 function ns:ItemInTierUpTo(id, tierKey)
-    if not tierSets then buildTiers(self) end
-    local rank = tierRank[id]
+    local _, ranks = tiers(self)
+    local rank = ranks[id]
     return rank ~= nil and TIER_RANK[tierKey] ~= nil and rank <= TIER_RANK[tierKey]
 end
 
@@ -274,7 +292,8 @@ local rebuildTimer
 function ns:InvalidateBis()
     bisGen = bisGen + 1
     lastChange = GetTime and GetTime() or 0
-    tierSets, tierRank, dungeonNames = nil, nil, nil
+    dungeonNames = nil
+    tierEpoch = tierEpoch + 1  -- tierSets/tierRank stay for lookups until the rebuild replaces them
     reachCache = {}
 end
 
@@ -326,8 +345,8 @@ local function buildSpec(self, candidates, class, spec, result)
         if groups and self:IsUsable(item, class, BIS_LEVEL)
             and ns.WeaponTypeAllowed(item, class, spec.key, BIS_LEVEL) then
             local score = self:Score(item, weights, ctx)
-            local statsOk, armorOk = self:IsSuitable(item, weights, ctx, score)
-            if score > 0 and statsOk and armorOk then
+            local statsOk, armorOk, roleOk = self:IsSuitable(item, weights, ctx, score)
+            if score > 0 and statsOk and armorOk and roleOk then
                 local entry = { id = c.id, item = item, score = score }
                 -- Two-handers compete against main hand + off hand together (see winners).
                 if item.eq == "INVTYPE_2HWEAPON" then groups = { "TWOHAND" } end
@@ -354,9 +373,10 @@ end
 
 -- Runs the whole build; yields after each spec when run as a coroutine.
 local function buildAll(self, async)
-    if not tierSets then buildTiers(self) end
+    local ranks = tierRank
+    if not tierSets or tierBuilt ~= tierEpoch then _, ranks = buildTiers(self, async and coroutine.yield or nil) end
     local candidates = {}
-    for id, rank in pairs(tierRank) do
+    for id, rank in pairs(ranks) do
         local item = self:GetItem(id)
         if (item.q or 1) >= MIN_QUALITY and ns.EffectiveLevel(item) >= MIN_LEVEL then
             candidates[#candidates + 1] = { id = id, item = item, rank = rank }

@@ -201,6 +201,20 @@ local HAND_GROUPS = {
 }
 local NO_OFFHAND = { twohand = true, onehand = true }
 
+-- What a hand item is measured against, when the hands don't compare slot by slot: a two-hander
+-- worn fills both hands, so an off-hand (or a one-hander, where the spec pairs it with one) is
+-- held against its half; a two-hander you'd wear replaces main and off hand both.
+-- hands: { main = score, off = score, twoHand = worn main hand is a two-hander }. nil: the usual
+-- baseline (the slot's own worn item).
+function ns.HandBaseline(groupKey, eq, hands, setup)
+    if not hands then return nil end
+    if groupKey == "MAINHAND" and eq == "INVTYPE_2HWEAPON" then return hands.main + hands.off end
+    if not hands.twoHand then return nil end
+    if groupKey == "OFFHAND" then return hands.main / 2 end
+    if groupKey == "MAINHAND" then return NO_OFFHAND[setup] and hands.main or hands.main / 2 end
+    return nil
+end
+
 -- Specs whose talents need one weapon type in the hands (main and off hand; ranged unaffected).
 -- Assassination rogues build around Backstab/Ambush and dagger talents once the tree matures.
 local WEAPON_ONLY = {
@@ -235,6 +249,22 @@ local PRIMARY = { STR = true, AGI = true, INT = true, SPI = true, AP = true, RAP
 --   statsOk: an item carrying primary stats must have some the spec values (no Intellect robes for
 --            rogues, no Strength rings for mages); weapons must score above zero for the spec.
 --   armorOk: body armor is the best type the class wears at the item's level (cloaks/jewelry exempt).
+-- Healers: gear made for tanks and damage dealers (strength, agility, defense and avoidance,
+-- expertise, attack power, hit) isn't healer gear even when its spell power or stamina scores a
+-- little, unless it says +healing. roleOk = false: listed only when a slot has no healer gear.
+local NOT_HEALER = { STR = true, AGI = true, AP = true, RAP = true, HIT = true, SHIT = true, EXPERTISE = true,
+    DEF = true, DODGE = true, PARRY = true, BLOCK = true }
+local function healerGear(item)
+    local st = item.st or {}
+    if (st.HEAL or 0) > 0 then return true end
+    for stat in pairs(st) do
+        if NOT_HEALER[stat] then return false end
+    end
+    return true
+end
+ns.IsHealerGear = healerGear  -- (tests)
+
+-- statsOk, armorOk, roleOk
 function ns:IsSuitable(item, weights, ctx, score)
     local hasPrimary, core = false, 0
     for stat, v in pairs(item.st or {}) do
@@ -250,7 +280,8 @@ function ns:IsSuitable(item, weights, ctx, score)
     if item.c == ns.ITEM_CLASS_ARMOR and sc >= 1 and sc <= 4 and item.eq ~= "INVTYPE_CLOAK" then
         armorOk = sc == self:ArmorMax(ctx.class, math.max(ctx.level, ns.EffectiveLevel(item)))
     end
-    return statsOk, armorOk
+    local roleOk = ctx.role ~= "HEALER" or healerGear(item)
+    return statsOk, armorOk, roleOk
 end
 
 local MIN_QUALITY = 2  -- Enum.ItemQuality.Uncommon (default; Settings: GearGuideDB.minQuality)
@@ -353,7 +384,7 @@ function buildRecommendations(self)
             and (not self.PassesGearKind or self:PassesGearKind(id, item, GearGuideDB.gearKind))
             and (not self.PassesCraftFilter or self:PassesCraftFilter(id, GearGuideDB.craftFilter)) then
             local score = self:Score(item, weights, ctx)
-            local statsOk, armorOk = self:IsSuitable(item, weights, ctx, score)
+            local statsOk, armorOk, roleOk = self:IsSuitable(item, weights, ctx, score)
             -- Nothing to recommend about an item the spec gets no value from (stat-less relics,
             -- placeholder armor): it would only crowd out real picks with "0.0".
             if statsOk and score > 0 then
@@ -362,7 +393,7 @@ function buildRecommendations(self)
                     if not list then list = {}; buckets[group] = list end
                     -- beyond: from content your gear isn't ready for yet (only the zone view uses it:
                     -- inside that raid, its loot is right there)
-                    list[#list + 1] = { id = id, item = item, score = score, armorOk = armorOk,
+                    list[#list + 1] = { id = id, item = item, score = score, armorOk = armorOk, roleOk = roleOk,
                         beyond = reach and self:ItemReach(id, item) > reach or nil,
                         ahead = eff > listedMax or nil }
                 end
@@ -370,7 +401,14 @@ function buildRecommendations(self)
         end
     end
 
-    local result = { minL = minL, maxL = listedMax, groups = {}, setup = setup, reach = reach }
+    -- The hands as worn (ns.HandBaseline).
+    local hands
+    do
+        local main, off = self:ItemForSlot(16), self:ItemForSlot(17)
+        hands = { main = main and self:Score(main, weights, ctx) or 0, off = off and self:Score(off, weights, ctx) or 0,
+            twoHand = main ~= nil and main.eq == "INVTYPE_2HWEAPON" }
+    end
+    local result = { minL = minL, maxL = listedMax, groups = {}, setup = setup, reach = reach, hands = hands }
     for _, grp in ipairs(ns.SLOT_GROUPS) do
       if not (grp.key == "OFFHAND" and NO_OFFHAND[setup]) then
         -- Baseline is the weakest equipped slot of the group, so a ring that beats
@@ -386,15 +424,21 @@ function buildRecommendations(self)
 
         local list = buckets[grp.key] or {}
         table.sort(list, function(a, b) return a.score > b.score end)
-        -- Best armor type only; lower types just when this slot has none in range (low levels).
+        -- Gear for your role first (healers: healer gear, IsSuitable); others only when this slot
+        -- has none. Then the best armor type of those; lower types just when there's none in range
+        -- (low levels), so healer mail beats tank plate.
+        local anyRole = false
+        for _, p in ipairs(list) do
+            if p.roleOk and not equippedIds[p.id] then anyRole = true break end
+        end
         local anyBestArmor = false
         for _, p in ipairs(list) do
-            if p.armorOk and not equippedIds[p.id] then anyBestArmor = true break end
+            if p.armorOk and (p.roleOk or not anyRole) and not equippedIds[p.id] then anyBestArmor = true break end
         end
         local picks, upgrades, beyond, ahead = {}, {}, {}, {}
         for _, p in ipairs(list) do
-            if not equippedIds[p.id] and (p.armorOk or not anyBestArmor) then
-                p.delta = p.score - eqScore
+            if not equippedIds[p.id] and (p.roleOk or not anyRole) and (p.armorOk or not anyBestArmor) then
+                p.delta = p.score - (ns.HandBaseline(grp.key, p.item.eq, hands, setup) or eqScore)
                 if p.ahead then
                     if p.delta > 0 then ahead[#ahead + 1] = p end
                 elseif p.beyond then

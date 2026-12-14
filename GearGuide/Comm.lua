@@ -30,6 +30,8 @@ local PREFIX = "GGSRC1"            -- addon message prefix (max 16 chars), versi
 local SEND_INTERVAL = 10           -- seconds between guild/group messages
 local CHANNEL_INTERVAL = 60        -- seconds between realm channel messages
 local CHANNEL_MIN_GAP = 20         -- a sender's channel messages closer together than this are ignored
+local APPLY_DELAY = 10             -- seconds: received sources are applied in one batch (a rebuild of
+                                   -- lists and indexes costs a frame hitch), never in combat
 local VERSION_EVERY = 24 * 3600    -- own version on the realm channel at most once per this long
 local SETTLED_REPORTS = 3          -- shared by this many players: settled (= MIN_SHARED_REPORTS in build_db.py)
 local MAX_MESSAGE = 240            -- addon messages are limited to 255 bytes
@@ -300,15 +302,33 @@ local function receive(message, sender, kind)
                 end
                 if found then
                     found.c = math.min((found.c or 1) + 1, 99)
-                    ns:InvalidateSourcesCache()  -- "(shared by N players)" in source lines
+                    ns:SharedChanged(false)  -- "(shared by N players)" in source lines
                 elseif #list < 12 and not (ns.IsJunkSourceName and ns.IsJunkSourceName(src.n)) then
                     list[#list + 1] = { t = src.t, n = src.n, z = src.z, c = 1 }
-                    ns:InvalidateSourceIndexes()  -- a first source can make the item listable
+                    ns:SharedChanged(true)  -- a first source can make the item listable
                 end
             end
         end
     end
     senderCount[sender] = accepted
+end
+
+-- Received sources change lists, indexes and tooltips. Rebuilding those takes a frame hitch, and
+-- sources arrive all the time on a busy realm: they're applied together, APPLY_DELAY after the
+-- first one, and held while in combat. indexes: a new source (lists and indexes), not just a
+-- higher count (source lines only).
+local applyPending, applyIndexes = false, false
+local function applyShared()
+    if InCombatLockdown and InCombatLockdown() then C_Timer.After(APPLY_DELAY, applyShared) return end
+    local indexes = applyIndexes
+    applyPending, applyIndexes = false, false
+    if indexes then ns:InvalidateSourceIndexes() else ns:InvalidateSourcesCache() end
+end
+function ns:SharedChanged(indexes)
+    applyIndexes = applyIndexes or indexes
+    if applyPending then return end
+    applyPending = true
+    if C_Timer and C_Timer.After then C_Timer.After(APPLY_DELAY, applyShared) else applyShared() end
 end
 
 -- Shared sources for an item, for display (marked so the tooltip can label them).
