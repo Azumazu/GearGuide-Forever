@@ -292,8 +292,16 @@ local function startWatcher()
     end)
 end
 
+-- C_Map.OpenWorldMap only fires WORLD_MAP_OPEN: Blizzard's own handler then opens and sets the
+-- map as secure code. Opening or setting it from here (OpenWorldMap, SetMapID) would run the map's
+-- refresh as GearGuide's code and taint its pins for the session: closing the map later gets
+-- "AddOn 'GearGuide' tried to call the protected function SetPassThroughButtons". Older clients
+-- without it: the old way.
 local function openMap(mapID)
-    if type(OpenWorldMap) == "function" then
+    if InCombatLockdown and InCombatLockdown() then return end  -- (map already open: pins only)
+    if C_Map and type(C_Map.OpenWorldMap) == "function" then
+        C_Map.OpenWorldMap(mapID)
+    elseif type(OpenWorldMap) == "function" then
         OpenWorldMap(mapID)
     elseif WorldMapFrame then
         if not WorldMapFrame:IsShown() then

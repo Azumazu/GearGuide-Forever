@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.22.2 (2026-12-16)
+
+### Changes
+
+- Rings and trinkets: their tooltips now compare with each one you wear, one line per slot, the top slot first ("+2.1 over Band of ...", "-0.8 compared to ..."). An empty slot says so. The icon badge still shows the gain over the weaker one.
+
+### Fixes
+
+- "AddOn 'GearGuide' tried to call the protected function SetPassThroughButtons": showing a source on the map opened the world map from GearGuide's own code, which left the map's quest pins blocked until you reloaded. The map now opens through the game itself (the way Questie does), and not in combat.
+
+### Database
+
+Item database rebuilt from client build 71346: 15068 gear items.
+- Added 2: Plans: Mithril Blacksmith Hammer (285290), Plans: Arcanite Blacksmith Hammer (285291)
+- Changed 17: Scalemail Vest (285), Scalemail Pants (286), Scalemail Boots (287), Scalemail Gloves (718), Scalemail Bracers (1852), Scalemail Belt (1853), Embroidered Gloves (2440), Reinforced Leather Gloves (2475), Balanced Throwing Dagger (2946), Weighted Throwing Axe (3131), Inferno Cloak (4790), Spirit Cloak (4792), Sylvan Cloak (4793), Ringed Buckler (17188), Darkmantle Grips (226828), and 2 more
+- 833 new item sources
+
 ## 0.22.1 (2026-12-13)
 
 ### Changes

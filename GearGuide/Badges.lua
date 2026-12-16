@@ -14,6 +14,7 @@ local MIN_GAIN = 0.05
 local badges = setmetatable({}, { __mode = "k" })  -- button -> badge frame (never fields on Blizzard frames)
 local shown = setmetatable({}, { __mode = "k" })   -- button -> link it shows a badge for
 local cache = {}                                    -- link -> gain or false
+local slotCache = {}                                -- link -> rings/trinkets: gain per slot, or false
 local uncached = {}                                 -- links scored false only because the item wasn't loaded
 Badges.badges, Badges.cache = badges, cache          -- (tests)
 
@@ -47,14 +48,25 @@ function Badges.GainFor(link)
         local id = ns.LinkToId(link)
         local item = id and ns.Party.ItemFor(link)
         if not item then uncached[key] = true end  -- may be gear once its info arrives
+        local perSlot = false
         if item and item.eq and ns.EQUIPLOC_GROUP[item.eq] and not ns:IsIgnored(id)
             and not (IsEquippedItem and IsEquippedItem(id)) then
-            local gain = ns.Party.MyGain(link, item)
+            local slots = {}
+            local gain = ns.Party.MyGain(link, item, slots)
             if gain and math.abs(gain) > MIN_GAIN then v = gain end
+            if gain and #slots > 1 then perSlot = slots end
         end
-        cache[key] = v
+        cache[key], slotCache[key] = v, perSlot
     end
     return v or nil
+end
+
+-- Rings and trinkets: the gain over each worn one, top slot first ({ { slot, gain, worn } x2 }),
+-- or nil (another slot, can't use it, or worn).
+function Badges.SlotGainsFor(link)
+    if link == nil then return nil end
+    Badges.GainFor(link)
+    return slotCache[tostring(link)] or nil
 end
 
 local function makeBadge(button)
@@ -124,6 +136,7 @@ end
 -- Gear, level, spec or weights changed: forget the gains and redraw the badges on screen.
 function Badges.Invalidate()
     for k in pairs(cache) do cache[k] = nil end
+    wipe(slotCache)
     wipe(uncached)
     for button, link in pairs(shown) do Badges.Update(button, link) end
 end

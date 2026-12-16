@@ -197,6 +197,25 @@ local function addGainLine(tip, link)
         local ok, _, l = pcall(tip.GetItem, tip)
         link = ok and ns.Plain(l) or nil
     end
+    local slots = link and ns.Badges.SlotGainsFor and ns.Badges.SlotGainsFor(link)
+    if slots then
+        -- Rings and trinkets: one line per worn one, top slot first.
+        for _, s in ipairs(slots) do
+            local name = s.worn and s.worn.n and (ns.QualityHex(s.worn.q or 1) .. s.worn.n .. "|r")
+            local small = math.abs(s.gain) <= 0.05
+            local c = ns.Skin:Color(small and "textDim" or s.gain > 0 and "upgrade" or "downgrade")
+            local text
+            if not name then
+                text = ns.Badges.formatGain(s.gain) .. " in your empty " .. (s.slot >= 13 and "trinket" or "ring") .. " slot"
+            elseif small then
+                text = "about the same as " .. name
+            else
+                text = ns.Badges.formatGain(s.gain) .. (s.gain > 0 and " over " or " compared to ") .. name
+            end
+            tip:AddLine("GearGuide: " .. text, c[1], c[2], c[3])
+        end
+        return true
+    end
     local gain = link and ns.Badges.GainFor(link)
     if not gain then return false end
     local text = ns.Badges.formatGain(gain)

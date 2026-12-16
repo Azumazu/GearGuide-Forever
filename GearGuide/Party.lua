@@ -156,8 +156,10 @@ local function wornItem(link)
     return (ns.LinkBonus(link) and ns:ItemFromLink(link)) or (id and ns:GetItem(id)) or ns:ItemFromLink(link)
 end
 
--- gain (number) or nil; links: { [slot] = link } of what they wear.
-function Party.Gain(item, class, specKey, level, links)
+-- gain (number) or nil; links: { [slot] = link } of what they wear. perSlot (optional table):
+-- for rings and trinkets, filled with each slot's own gain, top slot first:
+-- { { slot = 11, gain = n, worn = item or nil }, ... }.
+function Party.Gain(item, class, specKey, level, links, perSlot)
     if not item or not item.eq then return nil end
     if (item.rl or 0) > (level or 1) or not ns:IsUsable(item, class, level) then return nil end
     if not ns.WeaponTypeAllowed(item, class, specKey, level) then return nil end
@@ -178,10 +180,12 @@ function Party.Gain(item, class, specKey, level, links)
     for _, key in ipairs(groups) do
         local g = ns.SLOT_GROUP_BY_KEY[key]
         local base = ns.HandBaseline and ns.HandBaseline(key, item.eq, hands, setup)
-        for _, slot in ipairs(base == nil and g and g.inv or {}) do
+        local inv = base == nil and g and g.inv or {}
+        for _, slot in ipairs(inv) do
             local worn = wornItem(links[slot])
             local s = worn and ns:Score(worn, weights, ctx) or 0
             if base == nil or s < base then base = s end
+            if perSlot and #inv > 1 then perSlot[#perSlot + 1] = { slot = slot, gain = score - s, worn = worn } end
         end
         local gain = score - (base or 0)
         if best == nil or gain > best then best = gain end
@@ -203,10 +207,10 @@ local function myLinks()
 end
 
 -- What an item is worth to you over what you wear (nil: you can't use it, or it isn't gear).
-function Party.MyGain(link, item)
+function Party.MyGain(link, item, perSlot)
     item = item or Party.ItemFor(link)
     if not item then return nil end
-    return Party.Gain(item, ns:GetPlayerClass(), ns:GetPlayerSpec(), UnitLevel("player"), myLinks())
+    return Party.Gain(item, ns:GetPlayerClass(), ns:GetPlayerSpec(), UnitLevel("player"), myLinks(), perSlot)
 end
 
 -- For a loot roll: { me = gain or nil, others = { {name, class, gain}, ... }, unchecked = n,
